@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BIN="$HOME/arm-tools/usr/bin/arm-none-eabi"
-ELF=target/armv5te-none-eabi/release/kernel
+ELF="${CARGO_TARGET_DIR:-target}"/armv5te-none-eabi/release/kernel
 
 cd "$ROOT/kernel"
 RUSTC_BOOTSTRAP=1 cargo build --release

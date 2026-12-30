@@ -1,0 +1,81 @@
+//! Drawing into a 320 x 240 RGB565 image in memory, limited to one area.
+
+use crate::font;
+use crate::ui::Rect;
+
+pub const WIDTH: i32 = 320;
+pub const HEIGHT: i32 = 240;
+pub const PIXELS: usize = (WIDTH * HEIGHT) as usize;
+
+pub type Rgb = [i32; 3];
+
+pub struct Canvas<'a> {
+    pixels: &'a mut [u16; PIXELS],
+    clip: Rect,
+}
+
+impl<'a> Canvas<'a> {
+    /// Nothing outside `clip` is touched. `clip` must be inside the image.
+    pub fn new(pixels: &'a mut [u16; PIXELS], clip: Rect) -> Self {
+        Canvas { pixels, clip }
+    }
+
+    /// The part of `r` that can be drawn: x and y ranges, maybe empty.
+    fn visible(&self, r: Rect) -> (i32, i32, i32, i32) {
+        let c = self.clip;
+        (r.x.max(c.x), (r.x + r.w).min(c.x + c.w), r.y.max(c.y), (r.y + r.h).min(c.y + c.h))
+    }
+
+    fn row(&mut self, x0: i32, x1: i32, y: i32, color: u16) {
+        if x0 < x1 {
+            let start = (y * WIDTH) as usize;
+            if let Some(row) = self.pixels.get_mut(start + x0 as usize..start + x1 as usize) {
+                row.fill(color);
+            }
+        }
+    }
+
+    pub fn fill(&mut self, r: Rect, color: u16) {
+        let (x0, x1, y0, y1) = self.visible(r);
+        for y in y0..y1 {
+            self.row(x0, x1, y, color);
+        }
+    }
+
+    /// Vertical gradient. `step` = 256 / height.
+    pub fn gradient(&mut self, r: Rect, a: Rgb, b: Rgb, step: i32) {
+        let (x0, x1, y0, y1) = self.visible(r);
+        for y in y0..y1 {
+            let t = (y - r.y) * step;
+            let mix = |i: usize| (a[i] + ((b[i] - a[i]) * t >> 8)) as u16;
+            self.row(x0, x1, y, mix(0) >> 3 << 11 | mix(1) >> 2 << 5 | mix(2) >> 3);
+        }
+    }
+
+    /// Paints the pixels of `r` for which `ink` is true. It gets coordinates
+    /// relative to the corner of `r`.
+    pub fn shape(&mut self, r: Rect, color: u16, ink: impl Fn(i32, i32) -> bool) {
+        let (x0, x1, y0, y1) = self.visible(r);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if ink(x - r.x, y - r.y) {
+                    self.row(x, x + 1, y, color);
+                }
+            }
+        }
+    }
+
+    pub fn text(&mut self, text: &[u8], mut x: i32, y: i32, color: u16) {
+        for &c in text {
+            let glyph = font::glyph(c);
+            let r = Rect { x, y, w: glyph.width, h: font::HEIGHT };
+            self.shape(r, color, |x, y| glyph.lit(x, y));
+            x += glyph.width;
+        }
+    }
+
+    /// Text centred on the screen.
+    pub fn centred(&mut self, text: &[u8], y: i32, color: u16) {
+        self.text(text, (WIDTH - font::width(text)) / 2, y, color);
+    }
+}

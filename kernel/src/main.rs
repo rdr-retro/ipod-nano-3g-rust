@@ -6,20 +6,27 @@
 #![no_main]
 
 mod battery;
-#[allow(dead_code)] // not used by the desktop yet
+mod canvas;
+mod fat;
 mod font;
+mod ftl;
 mod hw;
 mod lcd;
+mod nand;
 mod panel;
 mod pmu;
+mod storage;
 mod ui;
-#[allow(dead_code, unused_imports)] // not used by the desktop yet
 mod wheel;
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use battery::Battery;
-use hw::delay_ms;
+use canvas::{Canvas, PIXELS};
+use fat::Fat;
+use hw::{delay_ms, now_us};
+use storage::Storage;
+use ui::State;
+use wheel::Queue;
 
 global_asm!(
     ".section .text.start,\"ax\",%progbits",
@@ -45,13 +52,19 @@ global_asm!(
     ".ltorg",
 );
 
+unsafe extern "C" {
+    static _start: u8;
+    static _end: u8; // linker.ld, like the next one
+    static mut _image: [u16; PIXELS];
+}
+
 /// Error report without a screen: `n` flashes, a pause, repeat.
 fn blink(n: u32) -> ! {
     loop {
         for _ in 0..n {
-            pmu::backlight(true);
+            pmu::backlight(16);
             delay_ms(250);
-            pmu::backlight(false);
+            pmu::backlight(0);
             delay_ms(250);
         }
         delay_ms(1500);
@@ -59,17 +72,46 @@ fn blink(n: u32) -> ! {
 }
 
 /// Initialises the panel and draws the whole screen.
-fn show(battery: Option<Battery>) {
-    pmu::backlight(false);
+fn show(state: &State) {
+    pmu::backlight(0);
     if let Err(flashes) = lcd::init() {
         blink(flashes)
     }
-    draw(ui::SCREEN, battery);
-    pmu::backlight(true);
+    draw(ui::SCREEN, state, &mut Queue::new());
+    pmu::backlight(state.backlight());
 }
 
-fn draw(area: ui::Rect, battery: Option<Battery>) {
-    if lcd::draw(area, |x, y| ui::pixel(battery, x, y), || {}).is_err() {
+type Mounted = (&'static mut Storage, Fat);
+
+/// Reads what the file browser needs to show. The memory is mounted the
+/// first time, and only then.
+#[inline(never)] // keeps the stack of main() small
+fn load_files(files: &mut ui::Files, storage: &mut Option<Result<Mounted, u32>>) {
+    files.stale = false;
+    let result = match storage.get_or_insert_with(Storage::mount) {
+        Ok((storage, fat)) => {
+            let folder = files.folder.map_or(fat.root, |folder| folder.cluster);
+            storage.list(fat, folder, files.first, &mut files.rows)
+        }
+        Err(code) => Err(*code),
+    };
+    match result {
+        Ok(total) => files.total = total,
+        Err(code) => files.error = Some(code),
+    }
+}
+
+/// Paints an area in memory and sends it to the panel. Packets that arrive meanwhile go to `queue`.
+fn draw(area: ui::Rect, state: &State, queue: &mut Queue) {
+    let idle = || {
+        if let Some(raw) = wheel::poll() {
+            queue.push(raw)
+        }
+    };
+    // SAFETY: reserved in linker.ld, only used here, and draw() is not reentrant.
+    let image = unsafe { &mut *(&raw mut _image) };
+    ui::paint(state, &mut Canvas::new(image, area));
+    if lcd::send(image, area, idle).is_err() {
         blink(5)
     }
 }
@@ -80,29 +122,81 @@ extern "C" fn main() -> ! {
     hw::gpio_init();
     // Without the PMU there is no backlight either, so nothing to report.
     let _ = pmu::init();
-    pmu::backlight(false);
+    pmu::backlight(0);
     delay_ms(300); // let the rails and the panel settle
 
-    let mut battery = pmu::battery().ok();
-    show(battery);
+    let mut state = State::new((&raw const _end as u32) - (&raw const _start as u32));
+    state.battery = pmu::battery().ok();
+    show(&state);
 
+    let mut queue = Queue::new();
     let mut held = false;
-    let mut ticks = 0u32;
+    let mut picture_pending = false;
+    let (mut last_packet, mut last_hold, mut last_battery) = (now_us(), now_us(), now_us());
+    let mut last_touch = now_us();
+    let since = |start: u32| now_us().wrapping_sub(start);
+    let mut storage = None;
+    wheel::start();
     loop {
-        delay_ms(100);
-        ticks += 1;
-        if ticks == 50 {
-            ticks = 0;
-            let now = pmu::battery().ok();
-            if now != battery {
-                battery = now;
-                draw(ui::BATTERY, battery);
+        let old = state;
+        if let Some(raw) = wheel::poll() {
+            queue.push(raw);
+        }
+        // Handle everything that is waiting, then draw only the final state.
+        while let Some(raw) = queue.pop() {
+            last_packet = now_us();
+            if state.packet(raw) {
+                last_touch = now_us();
             }
         }
-        // Releasing Hold initialises the panel again, in case it went wrong.
-        if let Ok(hold) = pmu::hold() {
-            if held && !hold {
-                show(battery);
+        let quiet = since(last_packet) > 30_000;
+        if quiet && !held {
+            // Ask, in case a button change was missed.
+            last_packet = now_us();
+            wheel::ask();
+        }
+        if since(last_battery) > 5_000_000 {
+            last_battery = now_us();
+            state.battery = pmu::battery().ok();
+        }
+
+        if state.should_sleep(since(last_touch)) {
+            state.awake = false;
+        }
+        if old.backlight() != state.backlight() {
+            pmu::backlight(state.backlight());
+        }
+        for area in ui::changes(&old, &state).into_iter().flatten() {
+            draw(area, &state, &mut queue);
+        }
+        if state.page == ui::Page::Files && state.files.stale {
+            let before = state;
+            load_files(&mut state.files, &mut storage);
+            for area in ui::changes(&before, &state).into_iter().flatten() {
+                draw(area, &state, &mut queue);
+            }
+        }
+        // The picture is big: draw it once the wheel stops.
+        if old.page != state.page {
+            picture_pending = false;
+        } else if old.selected != state.selected {
+            picture_pending = true;
+        } else if picture_pending && quiet {
+            picture_pending = false;
+            draw(ui::PICTURE, &state, &mut queue);
+        }
+
+        if since(last_hold) > 100_000 {
+            last_hold = now_us();
+            let hold = pmu::hold().unwrap_or(held);
+            if hold && !held {
+                wheel::stop();
+                state.release();
+            } else if held && !hold {
+                state.awake = true;
+                last_touch = now_us();
+                show(&state); // also recovers a panel gone wrong
+                wheel::start();
             }
             held = hold;
         }

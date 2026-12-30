@@ -7,7 +7,9 @@ pub struct Buttons(pub u8);
 impl Buttons {
     pub const SELECT: u8 = 1 << 0;
     pub const RIGHT: u8 = 1 << 1;
+    #[allow(dead_code)]
     pub const LEFT: u8 = 1 << 2;
+    #[allow(dead_code)]
     pub const PLAY: u8 = 1 << 3;
     pub const MENU: u8 = 1 << 4;
 
@@ -39,16 +41,17 @@ pub fn decode(raw: u32) -> Option<Event> {
 /// Packets waiting to be handled, oldest first. Drops the newest when full.
 pub struct Queue {
     items: [u32; 32],
+    first: usize,
     len: usize,
 }
 
 impl Queue {
     pub fn new() -> Self {
-        Queue { items: [0; 32], len: 0 }
+        Queue { items: [0; 32], first: 0, len: 0 }
     }
     pub fn push(&mut self, raw: u32) {
-        if let Some(slot) = self.items.get_mut(self.len) {
-            *slot = raw;
+        if self.len < 32 {
+            self.items[(self.first + self.len) % 32] = raw;
             self.len += 1;
         }
     }
@@ -56,10 +59,10 @@ impl Queue {
         if self.len == 0 {
             return None;
         }
-        let first = self.items[0];
-        self.items.copy_within(1..self.len, 0);
+        let raw = self.items[self.first % 32];
+        self.first = (self.first + 1) % 32;
         self.len -= 1;
-        Some(first)
+        Some(raw)
     }
 }
 

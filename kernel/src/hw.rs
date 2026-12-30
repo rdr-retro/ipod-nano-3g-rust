@@ -25,7 +25,7 @@ pub fn wait(cond: impl Fn() -> bool) -> Result {
 // ---- Clocks and timer ----
 
 pub const CLK: u32 = 0x3C50_0000;
-const PWRCON0: u32 = CLK + 0x48; // clock gates, 1 = off
+pub const PWRCON0: u32 = CLK + 0x48; // clock gates, 1 = off
 pub const PWRCON1: u32 = CLK + 0x4C;
 const TIMER_E: u32 = 0x3C70_00A0;
 

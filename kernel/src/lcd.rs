@@ -1,5 +1,6 @@
 //! LCD controller and panel.
 
+use crate::canvas::{PIXELS, WIDTH};
 use crate::hw::*;
 use crate::panel;
 use crate::ui::Rect;
@@ -61,9 +62,9 @@ pub fn init() -> core::result::Result<(), u32> {
     Ok(())
 }
 
-/// Redraws one rectangle, asking `color` for each pixel (screen coordinates).
+/// Sends one area of the image to the panel.
 /// `idle` runs once per row, so that input is not missed meanwhile.
-pub fn draw(r: Rect, color: impl Fn(i32, i32) -> u16, mut idle: impl FnMut()) -> Result {
+pub fn send(image: &[u16; PIXELS], r: Rect, mut idle: impl FnMut()) -> Result {
     let (x1, y1) = (r.x + r.w - 1, r.y + r.h - 1);
     let span = |a: i32, b: i32| [(a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8];
     lcd_mode(MODE_CMD)?;
@@ -71,10 +72,10 @@ pub fn draw(r: Rect, color: impl Fn(i32, i32) -> u16, mut idle: impl FnMut()) ->
     lcd_cmd(0x2B, &span(r.y, y1))?;
     lcd_cmd(0x2C, &[])?;
     lcd_mode(MODE_RGB565)?;
-    for y in r.y..=y1 {
+    for row in image.chunks_exact(WIDTH as usize).skip(r.y as usize).take(r.h as usize) {
         idle();
-        for x in r.x..=x1 {
-            lcd_wr(LCD_WDATA, color(x, y) as u32)?;
+        for &pixel in row.iter().skip(r.x as usize).take(r.w as usize) {
+            lcd_wr(LCD_WDATA, pixel as u32)?;
         }
     }
     Ok(())

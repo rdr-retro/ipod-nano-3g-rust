@@ -94,9 +94,10 @@ pub fn init() -> Result {
     pmu_write(0x18, 0x18)?;
     pmu_write(0x10, pmu_read(0x10)? & 0xDF | 0x08)
 }
-pub fn backlight(on: bool) {
+/// Backlight level, 1 to 31. 0 turns it off.
+pub fn backlight(level: u8) {
     // bit 7 = enable, bit 6 = set by Apple's firmware, bits 0..4 = level
-    let _ = pmu_write(PMU_LEDCTL, if on { 0xC0 | 0x10 } else { 0x40 });
+    let _ = pmu_write(PMU_LEDCTL, if level > 0 { 0xC0 | level & 0x1F } else { 0x40 });
 }
 
 /// Hold switch: bit 0 of STATUSB is 0 while locked.
