@@ -7,6 +7,7 @@ use crate::audio::{self, MAX_VOLUME, Output};
 use crate::canvas::PIXELS;
 use crate::fat::{Entry, File};
 use crate::hw::*;
+use crate::mmu::UNCACHED;
 use crate::storage::{Code, Mounted};
 use crate::wheel::{self, Buttons, Event, RightFix};
 use crate::{lcd, pmu, ui};
@@ -17,6 +18,12 @@ const PROGRAM: u32 = 0x08C0_0000; // also in tools/port/port.ld
 const MEMORY: u32 = 0x08E0_0000;
 const MEMORY_END: u32 = 0x09D0_0000;
 const SAVES: u32 = 0x083F_0000; // 64 KB
+/// Blocks for the DMA controller, to send the screen.
+const BLOCKS: u32 = 0x083E_0000;
+
+unsafe extern "C" {
+    static mut _image: [u16; PIXELS]; // linker.ld. It has no cache.
+}
 
 const HEAD: u32 = 64;
 const MARK: u32 = u32::from_le_bytes(*b"PORT");
@@ -122,6 +129,8 @@ struct Running {
     time: u64,
     last: u32,
     screens: u32,
+    /// The screen is sent in the background.
+    background: bool,
 }
 
 static mut RUNNING: Option<Running> = None;
@@ -201,8 +210,33 @@ extern "C" fn wait(ms: i32) {
     }
 }
 
+/// Waits until the last screen has been sent. If that never ends, the next
+/// ones go the slow way.
+fn sent() {
+    let start = now_us();
+    while running().background && lcd::background::busy() {
+        running().listen();
+        if now_us().wrapping_sub(start) > 200_000 {
+            lcd::background::stop();
+            running().background = false;
+        }
+    }
+}
+
 extern "C" fn show(image: *const [u16; PIXELS]) {
     running().screens += 1;
+    sent();
+    if running().background {
+        // SAFETY: the port gives a whole screen, and nobody draws meanwhile.
+        let copy = unsafe {
+            core::ptr::copy_nonoverlapping(image, &raw mut _image, 1);
+            &raw const _image as u32
+        };
+        if lcd::background::start(copy, BLOCKS, UNCACHED).is_ok() {
+            return;
+        }
+        running().background = false;
+    }
     // SAFETY: the port gives a whole screen.
     let _ = lcd::send(unsafe { &*image }, ui::SCREEN, || running().listen());
 }
@@ -247,6 +281,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Re
         time: 0,
         last: now_us(),
         screens: 0,
+        background: true,
     };
     state.connect();
     let host = Host {
@@ -277,6 +312,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Re
         let start: extern "C" fn(&Host) -> *const u8 = core::mem::transmute(PROGRAM);
         start(&host)
     };
+    sent();
     let state = running();
     let seconds = (state.now() / 1_000_000).max(1) as u32;
     let result = if error.is_null() {

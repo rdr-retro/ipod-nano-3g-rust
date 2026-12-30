@@ -211,6 +211,16 @@ void wait_and_listen(int ms)
     }
 }
 
+/* The end of each frame, 33 ms after the last one. The buttons are looked at
+ * here even if it is late: only here, because the app takes note of them next. */
+void M_Engine_waitFrame(Ref o)
+{
+    static uint32_t last;
+    int left = 33 - (int)(plat_ms() - last);
+    wait_and_listen(left > 33 ? 33 : left);
+    last = plat_ms();
+}
+
 /* The kinds of pad of the options menu do not exist here */
 const char *other_text(int id) { return id >= 0x7f0600c2 && id <= 0x7f0600c4 ? "RULETA" : 0; }
 

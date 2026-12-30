@@ -14,6 +14,7 @@ static void quit(int c) { sys(248, c, 0, 0, 0, 0, 0); for (;;); }
 static long file(const char *n, long flags) { long r = sys(5, (long)n, flags, 0644, 0, 0, 0); if (r < 0) { say(n); say(": cannot open\n"); quit(2); } return r; }
 static void number(uint32_t n, char *to, int digits) { while (digits--) to[digits] = '0' + n % 10, n /= 10; }
 static uint32_t now, every, next_shot, frames; static int held, finger = -1, calls; static char script[200000], *at = script; static const char *dir; static int wanted;
+static int cost;
 static uint32_t value(void) { while (*at == ' ') at++; int neg = *at == '-'; at += neg; uint32_t v = 0; while (*at >= '0' && *at <= '9') v = v * 10 + *at++ - '0'; return neg ? -v : v; }
 static void run(void)
 {
@@ -23,16 +24,17 @@ static void run(void)
         while (*at == ' ') at++;
         char c = *at++;
         if (c == 'b') held = value(); else if (c == 'f') finger = value(); else if (c == 'e') { at += 4; every = value(); next_shot = now; }
-        else if (c == 's') wanted = 1; else if (c == 'q') { char m[] = "end, frames 000000\n"; number(frames, m + 12, 6); say(m); quit(0); }
+        else if (c == 'c') cost = value(); else if (c == 's') wanted = 1; else if (c == 'q') { char m[] = "end, frames 000000\n"; number(frames, m + 12, 6); say(m); quit(0); }
         while (*at && *at != '\n') at++;
         if (*at) at++;
     }
 }
 static uint32_t ms(void) { if (++calls > 2000) now++, calls = 0, run(); return now; }
 static void wait(int n) { while (n-- > 0) now++, run(); calls = 0; }
+static int cost; /* of a screen, in ms: script command c */
 static void show(const uint16_t *p)
 {
-    frames++;
+    frames++; for (int i = cost; i > 0; i--) now++;
     if (!wanted && !(every && now >= next_shot)) return;
     wanted = 0; next_shot = now + every;
     static uint8_t out[15 + 230400] = "P6 320 240 255\n"; char n[200], *t = n; for (const char *s = dir; *s;) *t++ = *s++;
@@ -43,7 +45,7 @@ static void show(const uint16_t *p)
 static uint32_t given; static long wave;
 static int room(void) { int r = now * 22 + now / 20 + 3500 - given; return r < 0 ? 0 : r; }
 static void sound(const int16_t *p, int n) { given += n; sys(4, wave, (long)p, 4 * n, 0, 0, 0); }
-static int buttons(int *f) { *f = finger; return held; }
+static int buttons(int *f) { run(); *f = finger; return held; }
 void *memcpy(void *t, const void *f, size_t n) { char *a = t; const char *b = f; while (n--) *a++ = *b++; return t; }
 void *memset(void *t, int c, size_t n) { char *a = t; while (n--) *a++ = c; return t; }
 __attribute__((used)) void go(long *sp)
