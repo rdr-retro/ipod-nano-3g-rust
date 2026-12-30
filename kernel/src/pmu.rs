@@ -1,0 +1,103 @@
+//! PMU (Dialog D1671) on I2C bus 0: supply rails, backlight, hold switch.
+
+use crate::hw::*;
+
+const IIC: u32 = 0x3C60_0000;
+const IICCON: u32 = IIC;
+const IICSTAT: u32 = IIC + 0x04;
+const IICDS: u32 = IIC + 0x0C;
+const IICSTA2: u32 = IIC + 0x20;
+const PMU: u8 = 0xE6;
+const PMU_LEDCTL: u8 = 0x20;
+
+/// Every I2C register write has to wait for the previous one to settle.
+fn iic_ready() -> Result {
+    wait(|| rd(IIC + 0x10) == 0)
+}
+fn iic_wr(reg: u32, val: u32) -> Result {
+    iic_ready()?;
+    wr(reg, val);
+    Ok(())
+}
+fn iic_wait_io() -> Result {
+    const DONE: u32 = 1 << 8 | 1 << 13;
+    iic_ready()?;
+    wait(|| rd(IICSTAT) & 1 << 5 == 0 || rd(IICSTA2) & DONE != 0)?;
+    wr(IICSTA2, rd(IICSTA2) | DONE);
+    Ok(())
+}
+fn iic_wait_ack() -> Result {
+    iic_wait_io()?;
+    if rd(IICSTAT) & 1 == 0 { Ok(()) } else { Err(Timeout) }
+}
+
+fn iic_init() -> Result {
+    iic_wr(IIC + 0x08, 0x40)?;
+    iic_wr(IIC + 0x14, 1)?; // source clock = ECLK
+    iic_wr(IIC + 0x18, 0)?;
+    iic_wr(IICSTAT, 0x80)?;
+    iic_wr(IICCON, 0)?;
+    iic_wr(IICSTA2, 0x3F00)?;
+    iic_ready()
+}
+fn iic_start(read: bool) -> Result {
+    let mode = if read { 0x80 } else { 0xC0 };
+    iic_wr(IICCON, 1 << 7)?;
+    iic_wr(IICSTAT, mode)?;
+    iic_wr(IICDS, (PMU | read as u8) as u32)?;
+    iic_wr(IICSTAT, mode | 0x30)?;
+    iic_wait_ack()
+}
+fn iic_send(byte: u8) -> Result {
+    iic_wr(IICDS, byte as u32)?;
+    delay_us(5);
+    iic_ready()?;
+    wr(IICCON, rd(IICCON));
+    iic_wait_ack()
+}
+fn iic_stop() -> Result {
+    iic_ready()?;
+    wr(IICSTAT, rd(IICSTAT) & !0x20);
+    iic_wr(IICCON, 0x10)?;
+    iic_wait_io()
+}
+
+fn pmu_write(reg: u8, val: u8) -> Result {
+    let sent = iic_start(false)
+        .and_then(|_| iic_send(reg))
+        .and_then(|_| iic_send(val));
+    iic_stop()?;
+    sent
+}
+fn pmu_read(reg: u8) -> Result<u8> {
+    let sent = iic_start(false).and_then(|_| iic_send(reg));
+    iic_stop()?;
+    sent?;
+    let val = iic_start(true).and_then(|_| {
+        iic_ready()?;
+        wr(IICCON, rd(IICCON) & !0x80); // NAK: single byte
+        iic_wait_io()?;
+        Ok(rd(IICDS) as u8)
+    });
+    iic_stop()?;
+    val
+}
+
+/// Supply rails, with the values Rockbox's bootloader uses.
+pub fn init() -> Result {
+    iic_init()?;
+    pmu_write(0x1B, 0x14)?;
+    pmu_write(0x16, 0x14)?;
+    pmu_write(0x15, 0x14)?;
+    pmu_write(0x18, 0x18)?;
+    pmu_write(0x10, pmu_read(0x10)? & 0xDF | 0x08)
+}
+pub fn backlight(on: bool) {
+    // bit 7 = enable, bit 6 = set by Apple's firmware, bits 0..4 = level
+    let _ = pmu_write(PMU_LEDCTL, if on { 0xC0 | 0x10 } else { 0x40 });
+}
+
+/// Hold switch: bit 0 of STATUSB is 0 while locked.
+pub fn hold() -> Result<bool> {
+    Ok(pmu_read(0x05)? & 1 == 0)
+}

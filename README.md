@@ -1,6 +1,9 @@
 # iPod Nano 3G (MB245/A1236) Bare-Metal Rust Firmware
 
-Phase 1: Hello World on the physical screen. **Working on hardware (2026-12-30).**
+- Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
+- Phase 2: click wheel and buttons. Finger position works on hardware. On the test unit
+  `<<` and `>>` never set their bits in the wheel's packets; cause not confirmed, possibly
+  worn contacts.
 
 ## Hardware Identification
 
@@ -65,9 +68,14 @@ ipod-nano-3g-rust/
 │   ├── build.rs     # Passes linker.ld to the linker
 │   ├── linker.ld
 │   └── src/
-│       ├── main.rs  # Startup, clocks, GPIO, I2C/PMU, LCD, text
+│       ├── main.rs  # Startup and main loop
+│       ├── hw.rs    # Register access, clocks, timer, GPIO
+│       ├── pmu.rs   # I2C and PMU: supply rails, backlight, hold switch
+│       ├── lcd.rs   # LCD controller, partial redraws
 │       ├── panel.rs # Init sequences for the five known LCD panels
-│       └── font.rs  # 5x7 font (only the glyphs in use)
+│       ├── wheel.rs # Click wheel driver and packet decoding
+│       ├── ui.rs    # Test screen (no hardware access, also builds on a PC)
+│       └── font.rs  # 5x7 font: capitals and digits
 ├── backup/          # Apple's original firmware 1.1.3 (not in git)
 └── research/        # Third-party sources (not in git; setup.sh fetches wInd3x)
     ├── wInd3x/      # wInd3x exploit tool source
@@ -82,6 +90,11 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 - The PMU is on I2C bus 0 (`0x3C600000`). Its supply rails are set before using the LCD.
 - GPIO ports are `0x20` bytes apart.
 - The stack top is `0x22020000`. There is no `.bss` zeroing, so `linker.ld` rejects a `.bss`.
+
+- The panel needs time after power-up and a software reset (`0x01`). Without them it once
+  stayed white. Toggling Hold initialises it again.
+- The bottom lines of the screen show the last wheel packet, the panel ID and every
+  distinct kind of packet seen.
 
 If something fails, the backlight flashes in groups: 2 = LCD not answering, 3 = unknown
 panel, 4 = panel init failed, 5 = drawing failed, 6 = Rust panic.
@@ -117,8 +130,7 @@ Looks for `05ac:1262` (disk mode) or `05ac:1223` (DFU mode).
 
 3. The screen should display:
    ```
-   HOLA MUNDO
-   RUST EN IPOD NANO 3G
+   a drawing of the wheel, a number and its bar
    ```
 
 4. To go back to the original firmware, hold Menu+Select until it restarts and let go at the
