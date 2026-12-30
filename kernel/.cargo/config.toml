@@ -1,0 +1,10 @@
+[build]
+target = "armv5te-none-eabi" # ARM926EJ-S
+
+# Tier 3 target: core is compiled from rust-src (build.sh sets RUSTC_BOOTSTRAP=1)
+[unstable]
+build-std = ["core"]
+build-std-features = ["compiler-builtins-mem"]
+
+[target.armv5te-none-eabi]
+rustflags = ["-C", "target-cpu=arm926ej-s"]

@@ -1,0 +1,14 @@
+# Third-party sources and Apple's copyrighted firmware
+/research/
+/backup/
+*.ipsw
+
+# Build output
+/kernel/target/
+/kernel/kernel.bin
+*.dfu
+
+# Local leftovers
+/kernel/old/
+/Kernel
+/Running

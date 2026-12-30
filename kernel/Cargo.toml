@@ -1,0 +1,19 @@
+[package]
+name = "ipod-hello"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "z"
+panic = "abort"

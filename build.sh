@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Build the Rust kernel and wrap it in a DFU image for wInd3x.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+BIN="$HOME/arm-tools/usr/bin/arm-none-eabi"
+ELF=target/armv5te-none-eabi/release/kernel
+
+cd "$ROOT/kernel"
+RUSTC_BOOTSTRAP=1 cargo build --release
+"$BIN-objcopy" -O binary "$ELF" kernel.bin
+
+# The CPU is ARMv5TE: refuse to ship instructions it cannot execute.
+if "$BIN-objdump" -d "$ELF" | grep -wE 'movw|movt|yield|dmb|dsb|isb|ubfx|sbfx|bfi|bfc|uxtb|uxth|sxtb|sxth|rev|ldrex|strex'; then
+    echo "ERROR: ARMv6+ instructions in the binary" >&2
+    exit 1
+fi
+
+"$ROOT/research/wInd3x/wInd3x" makedfu kernel.bin hello.dfu -k n3g -e 0
+ls -l kernel.bin hello.dfu
