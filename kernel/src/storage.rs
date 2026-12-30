@@ -1,17 +1,27 @@
 //! The iPod's internal memory, read only: chip, translation layer and FAT32.
 
-use crate::fat::{Entry, Fat};
+use crate::fat::{Entry, Fat, File, Reader};
 use crate::ftl::{Error, Ftl, Page};
 use crate::nand::{self, Chips};
+use crate::songs::{Song, Songs};
 
 /// Memory reserved in linker.ld.
-const RESERVED: usize = 0xE000;
+const RESERVED: usize = 0xF000;
 const _: () = assert!(size_of::<Storage>() <= RESERVED);
 
 #[repr(C)]
 pub struct Storage {
     ftl: Ftl<Chips>,
     page: Page,
+    songs: Songs,
+}
+
+/// What there is after mounting the memory.
+pub struct Mounted {
+    storage: &'static mut Storage,
+    fat: Fat,
+    /// The database of songs, once they have been read.
+    database: Option<File>,
 }
 
 /// What to show when it fails.
@@ -20,7 +30,7 @@ pub type Code = u32;
 impl Storage {
     /// Starts the chip and works out its tables. It takes a moment.
     /// To be called only once.
-    pub fn mount() -> Result<(&'static mut Storage, Fat), Code> {
+    pub fn mount() -> Result<Mounted, Code> {
         #[allow(improper_ctypes)] // only Rust uses it
         unsafe extern "C" {
             static mut _storage: Storage;
@@ -34,12 +44,30 @@ impl Storage {
         };
         storage.ftl.mount(&mut storage.page).map_err(code)?;
         let fat = Fat::open(&mut storage.ftl, &mut storage.page).map_err(code)?;
-        Ok((storage, fat))
+        Ok(Mounted { storage, fat, database: None })
+    }
+}
+
+impl Mounted {
+    /// See Fat::list(). `None` is the root.
+    pub fn files(&mut self, folder: Option<Entry>, skip: usize, out: &mut [Entry]) -> Result<usize, Code> {
+        let Storage { ftl, page, .. } = &mut *self.storage;
+        let folder = folder.map_or(self.fat.root, |folder| folder.cluster);
+        self.fat.list(ftl, folder, skip, out, page).map_err(code)
     }
 
-    /// See Fat::list().
-    pub fn list(&mut self, fat: &Fat, folder: u32, skip: usize, out: &mut [Entry]) -> Result<usize, Code> {
-        fat.list(&mut self.ftl, folder, skip, out, &mut self.page).map_err(code)
+    /// See Songs::list(). The first time it goes through the whole database.
+    pub fn songs(&mut self, skip: usize, out: &mut [Song]) -> Result<usize, Code> {
+        let Storage { ftl, page, songs } = &mut *self.storage;
+        let fat = &self.fat;
+        if self.database.is_none() {
+            let path: [&[u8]; 3] = [b"iPod_Control", b"iTunes", b"iTunesDB"];
+            let mut file = File::new(&fat.find(ftl, &path, page).map_err(code)?);
+            songs.load(&mut Reader::new(ftl, fat, &mut file, page)).map_err(code)?;
+            self.database = Some(file);
+        }
+        let Some(file) = &mut self.database else { return Err(0) };
+        songs.list(&mut Reader::new(ftl, fat, file, page), skip, out).map_err(code)
     }
 }
 
@@ -48,6 +76,7 @@ fn code(error: Error) -> Code {
         Error::Nand => 1,
         Error::WrongPage => 2,
         Error::OutOfRange => 3,
+        Error::NotFound => 4,
         Error::NoVfl(bank) => 10 + bank,
         Error::BadContext(which) => 100 + which as u32,
     }

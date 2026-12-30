@@ -17,7 +17,7 @@ SECTIONS
     _stack_top = _image;
     /* Tables of the internal memory (storage.rs), up to 0x22018000. The stack
        has the 8 KB from there to the image. */
-    _storage = 0x2200A000;
+    _storage = 0x22009000;
 
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }
 }

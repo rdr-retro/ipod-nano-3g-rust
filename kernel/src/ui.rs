@@ -6,6 +6,7 @@ use crate::battery::Battery;
 use crate::canvas::{Canvas, Rgb};
 use crate::fat::Entry;
 use crate::font;
+use crate::songs::Song;
 use crate::wheel::{self, Buttons, Event, RightFix};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +27,7 @@ pub enum Page {
     Main,
     Settings,
     Music,
+    Song,
     Files,
     Brightness,
     About,
@@ -82,6 +84,7 @@ impl Page {
     fn parent(self) -> Page {
         match self {
             Page::Brightness | Page::About => Page::Settings,
+            Page::Song => Page::Music,
             _ => Page::Main,
         }
     }
@@ -91,6 +94,7 @@ impl Page {
             Page::Main => b"",
             Page::Settings => Item::Settings.name(),
             Page::Music => Item::Music.name(),
+            Page::Song => b"Canci\xF3n",
             Page::Files => Item::Files.name(),
             Page::Brightness => Item::Brightness.name(),
             Page::About => Item::About.name(),
@@ -98,22 +102,84 @@ impl Page {
     }
 }
 
-const FILE_ROWS: usize = 10;
+/// Rows of the lists that fill the screen.
+pub const ROWS: usize = 10;
 const MAX_DEPTH: usize = 5;
 
-/// The file browser. main.rs fills it in from the storage when `stale`.
+/// What those lists show now. main.rs fills it in from the storage. It is
+/// apart from State because that one is copied all the time.
+pub struct Rows {
+    pub files: [Entry; ROWS],
+    pub songs: [Song; ROWS],
+}
+
+impl Rows {
+    pub const EMPTY: Rows = Rows { files: [Entry::EMPTY; ROWS], songs: [Song::EMPTY; ROWS] };
+}
+
+/// A list that can be longer than the screen.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Files {
+pub struct List {
+    /// Its rows have to be read again.
     pub stale: bool,
-    /// Number to show if the memory could not be read.
+    /// Number to show if they could not be read.
     pub error: Option<u32>,
-    /// Folder being shown, `None` for the root.
-    pub folder: Option<Entry>,
     /// Entry at the top of the screen, and how many there are.
     pub first: usize,
     pub total: usize,
-    pub rows: [Entry; FILE_ROWS],
     selected: usize,
+    /// Changes every time the rows are read.
+    version: u8,
+}
+
+impl List {
+    const fn new(selected: usize) -> Self {
+        let first = selected.saturating_sub(ROWS / 2);
+        List { stale: true, error: None, first, total: 0, selected, version: 0 }
+    }
+
+    /// To be called after reading the rows, with the number of entries.
+    pub fn loaded(&mut self, result: Result<usize, u32>) {
+        self.stale = false;
+        self.version = self.version.wrapping_add(1);
+        match result {
+            Ok(total) => self.total = total,
+            Err(code) => self.error = Some(code),
+        }
+    }
+
+    fn select(&mut self, selected: i32) {
+        self.selected = selected.clamp(0, (self.total as i32 - 1).max(0)) as usize;
+        let last = (self.selected + 1).saturating_sub(ROWS);
+        let first = self.first.clamp(last, self.selected);
+        self.stale |= first != self.first;
+        self.first = first;
+    }
+
+    /// Row of the selected entry, if it can be used.
+    fn chosen(&self) -> Option<usize> {
+        (!self.stale && self.error.is_none() && self.selected < self.total)
+            .then(|| self.selected - self.first)
+    }
+
+    /// Redraws only two rows if just the selection moved.
+    fn changes(&self, new: &List) -> [Option<Rect>; 2] {
+        if self == new {
+            [None; 2]
+        } else if (List { selected: self.selected, ..*new }) == *self {
+            [self, new].map(|list| Some(wide_row(list.selected - list.first)))
+        } else {
+            [Some(SCREEN), None]
+        }
+    }
+}
+
+/// The file browser.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Files {
+    pub list: List,
+    /// Folder being shown, `None` for the root.
+    pub folder: Option<Entry>,
     /// Folders above this one, with their selected entries.
     above: [(Option<Entry>, usize); MAX_DEPTH],
     depth: usize,
@@ -121,43 +187,17 @@ pub struct Files {
 
 impl Files {
     const fn new() -> Self {
-        Files {
-            stale: true,
-            error: None,
-            folder: None,
-            first: 0,
-            total: 0,
-            rows: [Entry::EMPTY; FILE_ROWS],
-            selected: 0,
-            above: [(None, 0); MAX_DEPTH],
-            depth: 0,
-        }
+        Files { list: List::new(0), folder: None, above: [(None, 0); MAX_DEPTH], depth: 0 }
     }
 
-    fn select(&mut self, selected: i32) {
-        self.selected = selected.clamp(0, (self.total as i32 - 1).max(0)) as usize;
-        let last = (self.selected + 1).saturating_sub(FILE_ROWS);
-        let first = self.first.clamp(last, self.selected);
-        self.stale |= first != self.first;
-        self.first = first;
-    }
-
-    fn show(&mut self, folder: Option<Entry>, selected: usize) {
-        (self.folder, self.selected) = (folder, selected);
-        self.first = selected.saturating_sub(FILE_ROWS / 2);
-        self.total = 0;
-        self.stale = true;
-    }
-
-    fn enter(&mut self) {
-        if self.stale || self.selected >= self.total || self.depth == MAX_DEPTH {
-            return;
-        }
-        let entry = self.rows[self.selected - self.first];
-        if entry.folder {
-            self.above[self.depth] = (self.folder, self.selected);
+    fn enter(&mut self, rows: &Rows) {
+        let Some(row) = self.list.chosen() else { return };
+        let entry = rows.files[row];
+        if entry.folder && self.depth < MAX_DEPTH {
+            self.above[self.depth] = (self.folder, self.list.selected);
             self.depth += 1;
-            self.show(Some(entry), 0);
+            self.folder = Some(entry);
+            self.list = List::new(0);
         }
     }
 
@@ -168,7 +208,8 @@ impl Files {
         }
         self.depth -= 1;
         let (folder, selected) = self.above[self.depth];
-        self.show(folder, selected);
+        self.folder = folder;
+        self.list = List::new(selected);
         true
     }
 }
@@ -179,6 +220,7 @@ pub struct State {
     /// Selected item of the current list.
     pub selected: i32,
     pub files: Files,
+    pub songs: List,
     /// Selected item of the main menu, to come back to it.
     main_selected: i32,
     pub brightness: i32,
@@ -202,6 +244,7 @@ impl State {
             page: Page::Main,
             selected: 0,
             files: Files::new(),
+            songs: List::new(0),
             main_selected: 0,
             brightness: 16,
             light: 0,
@@ -236,7 +279,7 @@ impl State {
     }
 
     /// Handles a packet from the wheel. Returns whether the user did something.
-    pub fn packet(&mut self, raw: u32) -> bool {
+    pub fn packet(&mut self, raw: u32, rows: &Rows) -> bool {
         let (buttons, finger) = match wheel::decode(raw) {
             Some(Event::Change(buttons, finger)) => (buttons, finger),
             Some(Event::Answer(buttons)) => (buttons, self.finger),
@@ -265,14 +308,16 @@ impl State {
                 self.open(self.page.parent());
             }
         } else if pressed.has(Buttons::SELECT | Buttons::RIGHT) {
-            self.enter();
+            self.enter(rows);
         }
         active
     }
 
-    fn enter(&mut self) {
-        if self.page == Page::Files {
-            self.files.enter();
+    fn enter(&mut self, rows: &Rows) {
+        match self.page {
+            Page::Files => self.files.enter(rows),
+            Page::Music if self.songs.chosen().is_some() => return self.open(Page::Song),
+            _ => {}
         }
         let Some(items) = self.page.items() else { return };
         match items[self.selected as usize] {
@@ -300,16 +345,16 @@ impl State {
     }
 
     fn turn(&mut self, clicks: i32) {
-        if self.page == Page::Files {
-            let step = WHEEL_CLICKS[self.wheel as usize];
-            self.residue += clicks;
-            self.files.select(self.files.selected as i32 + self.residue / step);
-            self.residue %= step;
+        let step = WHEEL_CLICKS[self.wheel as usize];
+        let residue = self.residue + clicks;
+        if let Some(list) = self.long_list() {
+            list.select(list.selected as i32 + residue / step);
+            self.residue = residue % step;
             return;
         }
         let (value, min, max, step) = match (self.page, self.page.items()) {
             (_, Some(items)) => {
-                (&mut self.selected, 0, items.len() as i32 - 1, WHEEL_CLICKS[self.wheel as usize])
+                (&mut self.selected, 0, items.len() as i32 - 1, step)
             }
             (Page::Brightness, _) => (&mut self.brightness, 1, MAX_BRIGHTNESS, CLICKS_PER_LEVEL),
             _ => return,
@@ -317,6 +362,15 @@ impl State {
         self.residue += clicks;
         *value = (*value + self.residue / step).clamp(min, max);
         self.residue %= step;
+    }
+
+    /// The list of this page, if it is of those that fill the screen.
+    pub fn long_list(&mut self) -> Option<&mut List> {
+        match self.page {
+            Page::Files => Some(&mut self.files.list),
+            Page::Music => Some(&mut self.songs),
+            _ => None,
+        }
     }
 
     /// The current choice of an item that has them.
@@ -349,8 +403,8 @@ const SLIDER: Rect = rect(65, 130, 190, 14);
 const fn row(i: i32) -> Rect {
     rect(0, BAR_HEIGHT + i * ROW_HEIGHT, PICTURE.x, ROW_HEIGHT)
 }
-/// The file browser has no picture.
-const fn file_row(i: usize) -> Rect {
+/// Row of a list that fills the screen.
+const fn wide_row(i: usize) -> Rect {
     Rect { w: 320, ..row(i as i32) }
 }
 /// Lines of text of the About page.
@@ -367,19 +421,13 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 4] {
         out[0] = Some(SCREEN);
         return out;
     }
-    let (from, to) = (&old.files, &new.files);
-    if new.page == Page::Files && from != to {
-        let same = from.first == to.first
-            && (from.total, from.stale, from.error) == (to.total, to.stale, to.error)
-            && from.folder == to.folder
-            && from.rows == to.rows;
-        if same {
-            out[0] = Some(file_row(from.selected - from.first));
-            out[1] = Some(file_row(to.selected - to.first));
-        } else {
-            out[0] = Some(SCREEN);
-            return out;
-        }
+    match new.page {
+        Page::Files => out[..2].copy_from_slice(&old.files.list.changes(&new.files.list)),
+        Page::Music => out[..2].copy_from_slice(&old.songs.changes(&new.songs)),
+        _ => {}
+    }
+    if new.page == Page::Files && old.files.folder != new.files.folder {
+        out[0] = Some(SCREEN);
     }
     if old.selected != new.selected {
         out[0] = Some(row(old.selected));
@@ -409,20 +457,19 @@ const DARK: u16 = 0x4208;
 const LINE: u16 = 0x8C71;
 const BLUE: u16 = 0x3C3D;
 const TRACK: u16 = 0xD69A;
+const GREY: u16 = 0x7BEF;
 /// Background of the selected row, from top to bottom.
 const SELECTED: (Rgb, Rgb) = ([106, 178, 240], [32, 104, 210]);
 
 /// Paints the part of the screen that the canvas allows.
-pub fn paint(s: &State, c: &mut Canvas) {
+pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
     bar(s, c);
     c.fill(rect(0, BAR_HEIGHT, 320, 240 - BAR_HEIGHT), WHITE);
     match s.page {
         Page::Main | Page::Settings => list(s, c),
-        Page::Music => {
-            c.centred(b"Pr\xF3ximamente", 105, BLACK);
-            c.centred(b"A\xFAn no s\xE9 reproducir", 130, BLACK);
-        }
-        Page::Files => files(&s.files, c),
+        Page::Music => songs(&s.songs, rows, c),
+        Page::Song => song(&rows.songs[s.songs.selected - s.songs.first], c),
+        Page::Files => files(&s.files.list, rows, c),
         Page::Brightness => {
             c.centred(b"Gira la rueda", 100, BLACK);
             c.fill(SLIDER, TRACK);
@@ -459,24 +506,61 @@ fn list(s: &State, c: &mut Canvas) {
     }
 }
 
-fn files(files: &Files, c: &mut Canvas) {
-    if let Some(error) = files.error {
+/// Paints a list that fills the screen, or why it cannot. `row` gets the
+/// place in `rows` and on the screen, and the colours for the two texts.
+fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, u16, &mut Canvas)) {
+    if let Some(error) = list.error {
         let mut text = Text::new();
         text.push(b"Error ");
         text.number(error);
         c.centred(b"No puedo leer la memoria", 105, BLACK);
         return c.centred(text.bytes(), 130, BLACK);
     }
-    if files.total == 0 {
-        return c.centred(if files.stale { b"Leyendo..." } else { b"Vac\xEDa" }, 115, BLACK);
+    if list.total == 0 {
+        return c.centred(if list.stale { b"Leyendo..." } else { b"Vac\xEDo" }, 115, BLACK);
     }
-    for (i, entry) in files.rows.iter().enumerate().take(files.total - files.first) {
-        let r = file_row(i);
-        let mut ink = BLACK;
-        if files.first + i == files.selected {
-            ink = WHITE;
+    for i in 0..ROWS.min(list.total - list.first) {
+        let r = wide_row(i);
+        if list.first + i == list.selected {
             c.gradient(r, SELECTED.0, SELECTED.1, 12);
+            row(i, r, WHITE, WHITE, c);
+        } else {
+            row(i, r, BLACK, GREY, c);
         }
+    }
+}
+
+fn at_right(text: &[u8], r: Rect, ink: u16, c: &mut Canvas) {
+    c.text(text, r.w - TEXT_LEFT - font::width(text), r.y + 3, ink);
+}
+
+fn songs(list: &List, rows: &Rows, c: &mut Canvas) {
+    long_list(list, c, |i, r, ink, soft, c| {
+        let song = &rows.songs[i];
+        c.text(cut(title(song), 190), TEXT_LEFT, r.y + 3, ink);
+        at_right(cut(song.artist.get(), 105), r, soft, c);
+    });
+}
+
+fn title(song: &Song) -> &[u8] {
+    if song.title.get().is_empty() { b"Sin t\xEDtulo" } else { song.title.get() }
+}
+
+fn song(song: &Song, c: &mut Canvas) {
+    c.centred(cut(title(song), 300), 65, BLACK);
+    c.centred(cut(song.artist.get(), 300), 92, GREY);
+    c.centred(cut(song.album.get(), 300), 114, GREY);
+    let mut time = Text::new();
+    time.number(song.seconds / 60);
+    time.push(b":");
+    time.push(&[b'0' + (song.seconds % 60 / 10) as u8, b'0' + (song.seconds % 10) as u8]);
+    c.centred(time.bytes(), 145, BLACK);
+    c.centred(b"A\xFAn no s\xE9 reproducir", 190, GREY);
+}
+
+fn files(list: &List, rows: &Rows, c: &mut Canvas) {
+    long_list(list, c, |i, r, ink, soft, c| {
+        let entry = &rows.files[i];
         let mut right = Text::new();
         match entry.size {
             _ if entry.folder => right.push(b">"),
@@ -494,9 +578,8 @@ fn files(files: &Files, c: &mut Canvas) {
             }
         }
         c.text(cut(entry.name(), 230), TEXT_LEFT, r.y + 3, ink);
-        let x = r.w - TEXT_LEFT - font::width(right.bytes());
-        c.text(right.bytes(), x, r.y + 3, ink);
-    }
+        at_right(right.bytes(), r, soft, c);
+    });
 }
 
 /// The start of a text that fits in `width`.

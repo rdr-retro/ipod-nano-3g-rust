@@ -15,6 +15,7 @@ mod lcd;
 mod nand;
 mod panel;
 mod pmu;
+mod songs;
 mod storage;
 mod ui;
 mod wheel;
@@ -22,10 +23,9 @@ mod wheel;
 use core::arch::global_asm;
 use core::panic::PanicInfo;
 use canvas::{Canvas, PIXELS};
-use fat::Fat;
 use hw::{delay_ms, now_us};
-use storage::Storage;
-use ui::State;
+use storage::{Mounted, Storage};
+use ui::{Rows, State};
 use wheel::Queue;
 
 global_asm!(
@@ -72,37 +72,31 @@ fn blink(n: u32) -> ! {
 }
 
 /// Initialises the panel and draws the whole screen.
-fn show(state: &State) {
+fn show(state: &State, rows: &Rows) {
     pmu::backlight(0);
     if let Err(flashes) = lcd::init() {
         blink(flashes)
     }
-    draw(ui::SCREEN, state, &mut Queue::new());
+    draw(ui::SCREEN, state, rows, &mut Queue::new());
     pmu::backlight(state.backlight());
 }
 
-type Mounted = (&'static mut Storage, Fat);
-
-/// Reads what the file browser needs to show. The memory is mounted the
-/// first time, and only then.
+/// Reads what the list on the screen needs. The memory is mounted the first
+/// time, and only then.
 #[inline(never)] // keeps the stack of main() small
-fn load_files(files: &mut ui::Files, storage: &mut Option<Result<Mounted, u32>>) {
-    files.stale = false;
-    let result = match storage.get_or_insert_with(Storage::mount) {
-        Ok((storage, fat)) => {
-            let folder = files.folder.map_or(fat.root, |folder| folder.cluster);
-            storage.list(fat, folder, files.first, &mut files.rows)
-        }
+fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mounted, u32>>) {
+    let folder = state.files.folder;
+    let page = state.page;
+    let Some(list) = state.long_list() else { return };
+    list.loaded(match storage.get_or_insert_with(Storage::mount) {
+        Ok(mounted) if page == ui::Page::Music => mounted.songs(list.first, &mut rows.songs),
+        Ok(mounted) => mounted.files(folder, list.first, &mut rows.files),
         Err(code) => Err(*code),
-    };
-    match result {
-        Ok(total) => files.total = total,
-        Err(code) => files.error = Some(code),
-    }
+    });
 }
 
 /// Paints an area in memory and sends it to the panel. Packets that arrive meanwhile go to `queue`.
-fn draw(area: ui::Rect, state: &State, queue: &mut Queue) {
+fn draw(area: ui::Rect, state: &State, rows: &Rows, queue: &mut Queue) {
     let idle = || {
         if let Some(raw) = wheel::poll() {
             queue.push(raw)
@@ -110,7 +104,7 @@ fn draw(area: ui::Rect, state: &State, queue: &mut Queue) {
     };
     // SAFETY: reserved in linker.ld, only used here, and draw() is not reentrant.
     let image = unsafe { &mut *(&raw mut _image) };
-    ui::paint(state, &mut Canvas::new(image, area));
+    ui::paint(state, rows, &mut Canvas::new(image, area));
     if lcd::send(image, area, idle).is_err() {
         blink(5)
     }
@@ -127,7 +121,8 @@ extern "C" fn main() -> ! {
 
     let mut state = State::new((&raw const _end as u32) - (&raw const _start as u32));
     state.battery = pmu::battery().ok();
-    show(&state);
+    let mut rows = Rows::EMPTY;
+    show(&state, &rows);
 
     let mut queue = Queue::new();
     let mut held = false;
@@ -145,7 +140,7 @@ extern "C" fn main() -> ! {
         // Handle everything that is waiting, then draw only the final state.
         while let Some(raw) = queue.pop() {
             last_packet = now_us();
-            if state.packet(raw) {
+            if state.packet(raw, &rows) {
                 last_touch = now_us();
             }
         }
@@ -166,15 +161,18 @@ extern "C" fn main() -> ! {
         if old.backlight() != state.backlight() {
             pmu::backlight(state.backlight());
         }
-        for area in ui::changes(&old, &state).into_iter().flatten() {
-            draw(area, &state, &mut queue);
+        // Scrolling is fast: read first and draw once. The first time it can
+        // take a while: draw first, so that the screen says it is reading.
+        let stale = |state: &mut State| state.long_list().map(|list| (list.stale, list.total));
+        if matches!(stale(&mut state), Some((true, 1..))) {
+            load_rows(&mut state, &mut rows, &mut storage);
         }
-        if state.page == ui::Page::Files && state.files.stale {
-            let before = state;
-            load_files(&mut state.files, &mut storage);
-            for area in ui::changes(&before, &state).into_iter().flatten() {
-                draw(area, &state, &mut queue);
-            }
+        for area in ui::changes(&old, &state).into_iter().flatten() {
+            draw(area, &state, &rows, &mut queue);
+        }
+        if matches!(stale(&mut state), Some((true, _))) {
+            load_rows(&mut state, &mut rows, &mut storage);
+            draw(ui::SCREEN, &state, &rows, &mut queue);
         }
         // The picture is big: draw it once the wheel stops.
         if old.page != state.page {
@@ -183,7 +181,7 @@ extern "C" fn main() -> ! {
             picture_pending = true;
         } else if picture_pending && quiet {
             picture_pending = false;
-            draw(ui::PICTURE, &state, &mut queue);
+            draw(ui::PICTURE, &state, &rows, &mut queue);
         }
 
         if since(last_hold) > 100_000 {
@@ -195,7 +193,7 @@ extern "C" fn main() -> ! {
             } else if held && !hold {
                 state.awake = true;
                 last_touch = now_us();
-                show(&state); // also recovers a panel gone wrong
+                show(&state, &rows); // also recovers a panel gone wrong
                 wheel::start();
             }
             held = hold;

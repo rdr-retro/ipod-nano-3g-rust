@@ -43,6 +43,8 @@ pub enum Error {
     /// The page belongs to another place of the disk.
     WrongPage,
     OutOfRange,
+    /// No such file, or nothing useful in it.
+    NotFound,
 }
 
 pub type Result<T = ()> = core::result::Result<T, Error>;

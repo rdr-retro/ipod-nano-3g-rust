@@ -41,7 +41,7 @@ impl Fat {
         let partition = (446..510).step_by(16).find(|&at| matches!(page.0[at + 4], 0x0B | 0x0C));
         let Some(at) = partition else { return error };
         // iPods with 2 KB pages count in sectors of 4 KB.
-        let start = page.u32(at + 8) * 2;
+        let start = page.u32(at + 8).wrapping_mul(2);
 
         ftl.read(start, page)?;
         let sector_pages = page_u16(page, 11) / PAGE as u32;
@@ -49,10 +49,11 @@ impl Fat {
         if page.u16(510) != 0xAA55 || sector_pages == 0 || cluster_sectors == 0 {
             return error;
         }
-        let table = start + page_u16(page, 14) * sector_pages;
+        let table = start.wrapping_add(page_u16(page, 14) * sector_pages);
+        let table_pages = page.u32(36).wrapping_mul(sector_pages);
         Ok(Fat {
             table,
-            data: table + page.0[16] as u32 * page.u32(36) * sector_pages,
+            data: table_pages.wrapping_mul(page.0[16] as u32).wrapping_add(table),
             cluster_pages: cluster_sectors * sector_pages,
             root: page.u32(44),
         })
@@ -60,42 +61,39 @@ impl Fat {
 
     fn next<N: Nand>(&self, ftl: &mut Ftl<N>, cluster: u32, page: &mut Page) -> Result<Option<u32>> {
         let entries = PAGE as u32 / 4;
-        ftl.read(self.table + cluster / entries, page)?;
+        ftl.read(self.table.wrapping_add(cluster / entries), page)?;
         let next = page.u32(4 * (cluster % entries) as usize) & 0x0FFF_FFFF;
         Ok((2..0x0FFF_FFF7).contains(&next).then_some(next))
     }
 
-    /// Copies to `out` the entries of a folder after the first `skip`, and
-    /// returns how many it has. Hidden ones are included: the music is there.
-    pub fn list<N: Nand>(
+    /// Calls `each` with every entry of a folder until it returns false.
+    /// Hidden ones are included: the music is there.
+    fn visit<N: Nand>(
         &self,
         ftl: &mut Ftl<N>,
         folder: u32,
-        skip: usize,
-        out: &mut [Entry],
         page: &mut Page,
-    ) -> Result<usize> {
-        let mut found = 0;
+        mut each: impl FnMut(&Entry) -> bool,
+    ) -> Result {
         let mut entry = Entry::EMPTY; // its long name comes before it
         let mut cluster = Some(folder);
         // The limit is against a damaged chain that never ends.
         for _ in 0..1000 {
             let Some(at) = cluster.filter(|&at| at >= 2) else { break };
             for i in 0..self.cluster_pages {
-                ftl.read(self.data + (at - 2) * self.cluster_pages + i, page)?;
+                ftl.read(self.place(at).wrapping_add(i), page)?;
                 for raw in page.0.chunks_exact(ENTRY) {
                     match (raw[0], raw[11]) {
-                        (0, _) => return Ok(found),
+                        (0, _) => return Ok(()),
                         (0xE5, _) => entry = Entry::EMPTY,
                         (_, 0x0F) => long_name(&mut entry, raw),
                         (_, attributes) => {
                             // Neither the volume name, nor "." and ".."
                             if attributes & 0x08 == 0 && raw[0] != b'.' {
                                 finish(&mut entry, raw);
-                                if let Some(slot) = found.checked_sub(skip).and_then(|i| out.get_mut(i)) {
-                                    *slot = entry;
+                                if !each(&entry) {
+                                    return Ok(());
                                 }
-                                found += 1;
                             }
                             entry = Entry::EMPTY;
                         }
@@ -104,7 +102,124 @@ impl Fat {
             }
             cluster = self.next(ftl, at, page)?;
         }
+        Ok(())
+    }
+
+    /// First page of a cluster.
+    fn place(&self, cluster: u32) -> u32 {
+        // On a damaged disk it can be anything: ftl.rs checks it.
+        (cluster - 2).wrapping_mul(self.cluster_pages).wrapping_add(self.data)
+    }
+
+    /// Copies to `out` the entries of a folder after the first `skip`, and
+    /// returns how many it has.
+    pub fn list<N: Nand>(
+        &self,
+        ftl: &mut Ftl<N>,
+        folder: u32,
+        skip: usize,
+        out: &mut [Entry],
+        page: &mut Page,
+    ) -> Result<usize> {
+        let mut found = 0usize;
+        self.visit(ftl, folder, page, |entry| {
+            if let Some(slot) = found.checked_sub(skip).and_then(|i| out.get_mut(i)) {
+                *slot = *entry;
+            }
+            found += 1;
+            true
+        })?;
         Ok(found)
+    }
+
+    /// Finds a file or folder by its path from the root.
+    pub fn find<N: Nand>(&self, ftl: &mut Ftl<N>, path: &[&[u8]], page: &mut Page) -> Result<Entry> {
+        let mut at = Entry { cluster: self.root, folder: true, ..Entry::EMPTY };
+        for name in path {
+            let mut found = None;
+            self.visit(ftl, at.cluster, page, |entry| {
+                if entry.name().eq_ignore_ascii_case(name) {
+                    found = Some(*entry);
+                }
+                found.is_none()
+            })?;
+            at = found.ok_or(Error::NotFound)?;
+        }
+        Ok(at)
+    }
+}
+
+/// An open file. Remembers the last cluster used, to go on from there.
+#[derive(Clone, Copy)]
+pub struct File {
+    start: u32,
+    size: u32,
+    /// Position in the chain, and the cluster there.
+    last: (u32, u32),
+}
+
+impl File {
+    pub fn new(entry: &Entry) -> File {
+        File { start: entry.cluster, size: entry.size, last: (0, entry.cluster) }
+    }
+}
+
+/// Reads any part of a file.
+pub struct Reader<'a, N> {
+    ftl: &'a mut Ftl<N>,
+    fat: &'a Fat,
+    file: &'a mut File,
+    page: &'a mut Page,
+    /// Page of the file that is in `page`.
+    loaded: Option<u32>,
+}
+
+impl<'a, N: Nand> Reader<'a, N> {
+    pub fn new(ftl: &'a mut Ftl<N>, fat: &'a Fat, file: &'a mut File, page: &'a mut Page) -> Self {
+        Reader { ftl, fat, file, page, loaded: None }
+    }
+
+    fn load(&mut self, wanted: u32) -> Result {
+        if self.loaded == Some(wanted) {
+            return Ok(());
+        }
+        self.loaded = None;
+        let position = wanted / self.fat.cluster_pages;
+        if position < self.file.last.0 {
+            self.file.last = (0, self.file.start);
+        }
+        while self.file.last.0 < position {
+            let (at, cluster) = self.file.last;
+            let next = self.fat.next(self.ftl, cluster, self.page)?;
+            self.file.last = (at + 1, next.ok_or(Error::OutOfRange)?);
+        }
+        let cluster = self.file.last.1;
+        if cluster < 2 {
+            return Err(Error::OutOfRange);
+        }
+        let first = self.fat.place(cluster);
+        self.ftl.read(first.wrapping_add(wanted % self.fat.cluster_pages), self.page)?;
+        self.loaded = Some(wanted);
+        Ok(())
+    }
+
+    pub fn bytes(&mut self, at: u32, out: &mut [u8]) -> Result {
+        if at.checked_add(out.len() as u32).is_none_or(|end| end > self.file.size) {
+            return Err(Error::OutOfRange);
+        }
+        let mut at = at as usize;
+        for byte in out {
+            self.load((at / PAGE) as u32)?;
+            *byte = self.page.0[at % PAGE];
+            at += 1;
+        }
+        Ok(())
+    }
+
+    pub fn u32(&mut self, at: u32) -> Result<u32> {
+        let mut bytes = [0; 4];
+        self.bytes(at, &mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
     }
 }
 
