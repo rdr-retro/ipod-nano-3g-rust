@@ -49,6 +49,16 @@ impl Storage {
 }
 
 impl Mounted {
+    /// See Fat::find(). `None` if it does not exist.
+    pub fn find(&mut self, path: &[&[u8]]) -> Result<Option<Entry>, Code> {
+        let Storage { ftl, page, .. } = &mut *self.storage;
+        match self.fat.find(ftl, path, page) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(code(error)),
+        }
+    }
+
     /// See Fat::list(). `None` is the root.
     pub fn files(&mut self, folder: Option<Entry>, skip: usize, out: &mut [Entry]) -> Result<usize, Code> {
         let Storage { ftl, page, .. } = &mut *self.storage;

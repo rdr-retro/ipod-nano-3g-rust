@@ -7,6 +7,7 @@ use crate::canvas::{Canvas, Rgb};
 use crate::fat::Entry;
 use crate::font;
 use crate::songs::Song;
+use crate::port::{MAX_PORTS, Name};
 use crate::wheel::{self, Buttons, Event, RightFix};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,6 +30,7 @@ pub enum Page {
     Music,
     Song,
     Files,
+    Ports,
     Brightness,
     About,
 }
@@ -37,6 +39,7 @@ pub enum Page {
 enum Item {
     Music,
     Files,
+    Ports,
     Settings,
     Brightness,
     Light,
@@ -44,7 +47,7 @@ enum Item {
     About,
 }
 
-static MAIN: [Item; 3] = [Item::Music, Item::Files, Item::Settings];
+static MAIN: [Item; 4] = [Item::Music, Item::Files, Item::Ports, Item::Settings];
 static SETTINGS: [Item; 4] = [Item::Brightness, Item::Light, Item::Wheel, Item::About];
 
 /// Choices of Item::Light, and the same in microseconds (0 = never).
@@ -64,6 +67,7 @@ impl Item {
         match self {
             Item::Music => b"M\xFAsica",
             Item::Files => b"Archivos",
+            Item::Ports => b"Ports",
             Item::Settings => b"Ajustes",
             Item::Brightness => b"Brillo",
             Item::Light => b"Luz",
@@ -98,6 +102,7 @@ impl Page {
             Page::Music => Item::Music.name(),
             Page::Song => b"Canci\xF3n",
             Page::Files => Item::Files.name(),
+            Page::Ports => Item::Ports.name(),
             Page::Brightness => Item::Brightness.name(),
             Page::About => Item::About.name(),
         }
@@ -254,6 +259,13 @@ pub struct State {
     /// Why it could not play.
     pub play_error: Option<u32>,
     pub volume: i32,
+    /// Programs that came with the system, and the one to start.
+    /// `None` until the folder has been read.
+    pub ports: Option<Result<[Option<Name>; MAX_PORTS], u32>>,
+    port: i32,
+    pub launch: Option<usize>,
+    /// How the last one went: screens each second, or why it stopped.
+    pub port_result: Option<Result<u32, Name>>,
     /// Bytes taken by the whole system.
     size: u32,
     buttons: Buttons,
@@ -288,6 +300,10 @@ impl State {
             doubts: 0,
             play_error: None,
             volume: 12, // soft
+            ports: None,
+            port: 0,
+            launch: None,
+            port_result: None,
             size,
             buttons: Buttons(0),
             finger: None,
@@ -393,6 +409,7 @@ impl State {
     fn enter(&mut self, rows: &Rows) {
         match self.page {
             Page::Files => self.files.enter(rows),
+            Page::Ports if matches!(self.ports, Some(Ok(ports)) if ports[self.port as usize].is_some()) => self.launch = Some(self.port as usize),
             Page::Music if self.songs.chosen().is_some() => {
                 self.open(Page::Song);
                 // Coming back to the song that is playing does not restart it.
@@ -408,6 +425,7 @@ impl State {
         match items[self.selected as usize] {
             Item::Music => self.open(Page::Music),
             Item::Files => self.open(Page::Files),
+            Item::Ports => self.open(Page::Ports),
             Item::Settings => self.open(Page::Settings),
             Item::Brightness => self.open(Page::Brightness),
             Item::About => self.open(Page::About),
@@ -445,6 +463,10 @@ impl State {
         let (value, min, max, step) = match (self.page, self.page.items()) {
             (_, Some(items)) => {
                 (&mut self.selected, 0, items.len() as i32 - 1, step)
+            }
+            (Page::Ports, _) => {
+                let count = self.ports.iter().flatten().flatten().flatten().count() as i32;
+                (&mut self.port, 0, (count - 1).max(0), step)
             }
             (Page::Brightness, _) => (&mut self.brightness, 1, MAX_BRIGHTNESS, CLICKS_PER_LEVEL),
             _ => return,
@@ -543,6 +565,11 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
     if old.headphones != new.headphones {
         out[4] = Some(HEADPHONES);
     }
+    if new.page == Page::Ports
+        && (old.ports, old.port, old.launch, old.port_result) != (new.ports, new.port, new.launch, new.port_result)
+    {
+        out[0] = Some(SCREEN);
+    }
     if new.page == Page::Song {
         if old.songs != new.songs {
             out[0] = Some(SCREEN);
@@ -585,6 +612,7 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
         Page::Music => songs(&s.songs, rows, c),
         Page::Song => song(s, &rows.songs[s.songs.selected - s.songs.first], c),
         Page::Files => files(&s.files.list, rows, c),
+        Page::Ports => ports(s, c),
         Page::Brightness => {
             c.centred(b"Gira la rueda", 100, BLACK);
             c.fill(SLIDER, TRACK);
@@ -629,15 +657,19 @@ fn list(s: &State, c: &mut Canvas) {
     }
 }
 
+fn failed(error: u32, c: &mut Canvas) {
+    let mut text = Text::new();
+    text.push(b"Error ");
+    text.number(error);
+    c.centred(b"No puedo leer la memoria", 105, BLACK);
+    c.centred(text.bytes(), 130, BLACK);
+}
+
 /// Paints a list that fills the screen, or why it cannot. `row` gets the
 /// place in `rows` and on the screen, and the colours for the two texts.
 fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, u16, &mut Canvas)) {
     if let Some(error) = list.error {
-        let mut text = Text::new();
-        text.push(b"Error ");
-        text.number(error);
-        c.centred(b"No puedo leer la memoria", 105, BLACK);
-        return c.centred(text.bytes(), 130, BLACK);
+        return failed(error, c);
     }
     if list.total == 0 {
         return c.centred(if list.stale { b"Leyendo..." } else { b"Vac\xEDo" }, 115, BLACK);
@@ -740,6 +772,47 @@ fn files(list: &List, rows: &Rows, c: &mut Canvas) {
     });
 }
 
+/// Name of a port or its message, without what fills it up.
+fn trimmed(name: &Name) -> &[u8] {
+    &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())]
+}
+
+fn ports(s: &State, c: &mut Canvas) {
+    let ports = match s.ports {
+        None => return c.centred(b"Leyendo...", 115, BLACK),
+        Some(Err(error)) => return failed(error, c),
+        Some(Ok([None, ..])) => {
+            c.centred(b"No hay ninguno", 105, BLACK);
+            return c.centred(b"Van en la carpeta Ports del iPod", 130, GREY);
+        }
+        Some(Ok(ports)) => ports,
+    };
+    for (i, name) in ports.iter().flatten().enumerate() {
+        let r = wide_row(i);
+        let selected = i as i32 == s.port;
+        if selected {
+            c.gradient(r, SELECTED.0, SELECTED.1, 12);
+        }
+        let ink = if selected { WHITE } else { BLACK };
+        c.text(trimmed(name), TEXT_LEFT, r.y + 3, ink);
+        at_right(b">", r, ink, c);
+    }
+    let mut result = Text::new();
+    match s.port_result {
+        _ if s.launch.is_some() => result.push(b"Cargando..."),
+        Some(Ok(screens)) => {
+            result.number(screens);
+            result.push(b" im\xE1genes por segundo");
+        }
+        Some(Err(text)) => {
+            c.centred(b"Se ha parado:", 170, BLACK);
+            result.push(trimmed(&text));
+        }
+        None => c.centred(b"MENU 3 segundos para salir", HINT.y, GREY),
+    }
+    c.centred(result.bytes(), HINT.y, GREY);
+}
+
 /// The start of a text that fits in `width`.
 fn cut(text: &[u8], width: i32) -> &[u8] {
     let mut end = text.len();
@@ -753,6 +826,7 @@ fn picture(item: Item, c: &mut Canvas) {
     let (top, bottom) = match item {
         Item::Music => ([250, 120, 160], [150, 30, 110]),
         Item::Files => ([250, 170, 90], [180, 70, 40]),
+        Item::Ports => ([190, 120, 240], [80, 30, 150]),
         Item::Settings => ([170, 176, 188], [84, 90, 104]),
         Item::Brightness => ([255, 200, 70], [230, 110, 20]),
         Item::Light => ([150, 130, 220], [70, 50, 140]),
@@ -786,6 +860,18 @@ fn picture(item: Item, c: &mut Canvas) {
                 let tab = (-48..=-8).contains(&x) && (-36..=-24).contains(&y);
                 let back = (-48..=48).contains(&x) && (-28..=-20).contains(&y);
                 tab || back || (-48..=48).contains(&x) && (-15..=36).contains(&y)
+            }
+            Item::Ports => {
+                // A gamepad: body, with a cross and two buttons cut out.
+                let ends = |r: i32| {
+                    let (dx, dy) = (x.abs() - 28, y - 4);
+                    dx * dx + dy * dy <= r * r
+                };
+                let body = ends(24) || x.abs() <= 28 && (-20..=16).contains(&y);
+                let (cx, cy) = ((x + 28).abs(), (y - 2).abs());
+                let cross = cx <= 3 && cy <= 11 || cy <= 3 && cx <= 11;
+                let button = |bx: i32, by: i32| (x - bx) * (x - bx) + (y - by) * (y - by) <= 5 * 5;
+                body && !cross && !button(35, -3) && !button(23, 8)
             }
             Item::Settings => {
                 (d2 <= 34 * 34 || arms(7) && d2 <= 48 * 48) && d2 > 15 * 15

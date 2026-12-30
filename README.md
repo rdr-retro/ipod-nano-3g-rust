@@ -2,7 +2,7 @@
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
 - Phase 2: click wheel, five buttons and hold switch. Working on hardware (commit `4cb0a12`).
-- Phase 3: tiny operating system, about 110 KB, loaded into RAM (nothing is installed).
+- Phase 3: tiny operating system, about 120 KB, loaded into RAM (nothing is installed).
   - Top bar with a battery icon. Its accuracy is not checked yet.
   - Main menu split in two: list on the left, picture on the right.
   - Settings: brightness, light timeout, wheel speed, about. They are lost on restart.
@@ -98,6 +98,8 @@ ipod-nano-3g-rust/
 │       ├── mp3.rs     # Binding to libmad
 │       └── player.rs  # Plays a file
 ├── tools/font.py      # Packs a BDF font into font.rs
+├── tools/dex2c/       # Android game to C, for the ports
+├── tools/port/        # Makes a port, and runs it on a PC
 ├── backup/          # Apple's original firmware 1.1.3 (not in git)
 └── research/        # Third-party sources (not in git; setup.sh fetches wInd3x)
     ├── wInd3x/      # wInd3x exploit tool source
@@ -143,6 +145,27 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 
 If something fails, the backlight flashes in groups: 2 = LCD not answering, 3 = unknown
 panel, 4 = panel init failed, 5 = drawing failed, 6 = Rust panic.
+
+## Ports
+
+The menu **Ports** runs programs that are not part of the system: files `*.port` in the folder
+`Ports` of the iPod's disk (copied from Apple's own disk mode; our system only reads). Each one
+is loaded to `0x08400000`, checked (CRC-32), copied to `0x08C00000` and started with a table of
+functions for the screen, the wheel, the sound and the time (`kernel/src/port.rs`,
+`tools/port/port.h`). It has 15 MB of memory for itself.
+
+`tools/dex2c` turns an old Android game (Dalvik code) into C, with a small version of what it
+needs from Java and Android. `draky.c` is the main loop and the wheel controls of the first one,
+*Draky and the Twilight Castle*. **The game is not here**: nothing of it can be published, and
+you need your own copy of its APK, unpacked and decompiled with jadx.
+
+- `dex2c.py` translates, `pack.py` packs pictures, sounds, texts and letters.
+- `host.c` runs the result on a PC with a script in place of the wheel, and saves screens.
+- `port.ld`, `port.c`, `blob.py` make the `.port`; `emulate.c` runs it as it is in `qemu-arm`.
+
+Controls: the finger on the wheel walks in that direction, the centre button changes of
+character, MENU or PLAY pause, MENU for 3 seconds leaves. In menus, turn and press. Saved games
+last until the iPod is restarted. Tested in emulation, **not yet on hardware**.
 
 ## Build
 

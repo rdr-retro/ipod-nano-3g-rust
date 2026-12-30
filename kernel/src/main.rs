@@ -20,6 +20,7 @@ mod nand;
 mod panel;
 mod player;
 mod pmu;
+mod port;
 mod songs;
 mod storage;
 mod ui;
@@ -106,6 +107,7 @@ extern "C" fn main() -> ! {
     let mut state = State::new(&raw const _size as u32);
     state.battery = pmu::battery().ok();
     let mut rows = Rows::EMPTY;
+    let mut ports = [fat::Entry::EMPTY; port::MAX_PORTS];
     show(&state, &rows);
 
     let mut queue = Queue::new();
@@ -216,6 +218,22 @@ extern "C" fn main() -> ! {
             gap = 0;
         }
 
+        if let Some(index) = state.launch {
+            // Silence, and the screen says that it is loading.
+            player = None;
+            (state.playing, state.paused) = (None, false);
+            draw(ui::SCREEN, &state, &rows, &mut queue);
+            state.port_result = match &mut storage {
+                Some(Ok(memory)) => Some(port::run(memory, &ports[index], state.volume)),
+                _ => None,
+            };
+            state.launch = None;
+            state.release();
+            queue = Queue::new();
+            last_touch = now_us();
+            draw(ui::SCREEN, &state, &rows, &mut queue);
+        }
+
         if state.should_sleep(since(last_touch)) {
             state.awake = false;
         }
@@ -233,6 +251,13 @@ extern "C" fn main() -> ! {
         }
         if matches!(stale(&mut state), Some((true, _))) {
             load_rows(&mut state, &mut rows, &mut storage);
+            draw(ui::SCREEN, &state, &rows, &mut queue);
+        }
+        if state.page == ui::Page::Ports && state.ports.is_none() {
+            state.ports = Some(match storage.get_or_insert_with(Storage::mount) {
+                Ok(memory) => port::list(memory, &mut ports),
+                Err(code) => Err(*code),
+            });
             draw(ui::SCREEN, &state, &rows, &mut queue);
         }
         // The picture is big: draw it once the wheel stops.
