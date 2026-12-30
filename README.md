@@ -2,7 +2,7 @@
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
 - Phase 2: click wheel, five buttons and hold switch. Working on hardware (commit `4cb0a12`).
-- Phase 3: tiny operating system, about 120 KB, loaded into RAM (nothing is installed).
+- Phase 3: tiny operating system, about 100 KB, loaded into RAM (nothing is installed).
   - Top bar with a battery icon. Its accuracy is not checked yet.
   - Main menu split in two: list on the left, picture on the right.
   - Settings: brightness, light timeout, wheel speed, about. They are lost on restart.
@@ -94,6 +94,9 @@ ipod-nano-3g-rust/
 │       ├── songs.rs   # Song list from iTunesDB, read only (also builds on a PC)
 │       ├── storage.rs # The four above together
 │       ├── audio.rs   # Headphones: I2S, DMA and WM1870 codec
+│       ├── usb.rs     # USB controller and what every device answers
+│       ├── disk.rs    # The USB disk: SCSI, read only (also builds on a PC)
+│       ├── port.rs    # Runs programs from the disk
 │       ├── buzzer.rs  # Music through the buzzer, with a fast interrupt
 │       ├── mp3.rs     # Binding to libmad
 │       └── player.rs  # Plays a file
@@ -145,6 +148,16 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 
 If something fails, the backlight flashes in groups: 2 = LCD not answering, 3 = unknown
 panel, 4 = panel init failed, 5 = drawing failed, 6 = Rust panic.
+
+## USB disk
+
+With the cable in a computer, the iPod shows up as a USB disk (mass storage, SCSI, bulk-only) in
+Linux, macOS and Windows, with no drivers. **Read only**: orders to write are refused and the
+disk says that it is protected. The computer sees only the partition with the music, as with
+Apple's system. `kernel/src/usb.rs` drives the DesignWare controller and `disk.rs` is the disk;
+it goes away while a port runs. It uses the test ID 1209:0001 of pid.codes.
+
+The bootrom refuses images of more than 128 KB (`unexpected idle, err: 3`); `linker.ld` checks it.
 
 ## Ports
 

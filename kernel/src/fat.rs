@@ -31,6 +31,8 @@ pub struct Fat {
     data: u32,
     cluster_pages: u32,
     pub root: u32,
+    /// The partition: first page, pages and kind.
+    pub partition: (u32, u32, u8),
 }
 
 impl Fat {
@@ -42,6 +44,7 @@ impl Fat {
         let Some(at) = partition else { return error };
         // iPods with 2 KB pages count in sectors of 4 KB.
         let start = page.u32(at + 8).wrapping_mul(2);
+        let partition = (start, page.u32(at + 12).wrapping_mul(2), page.0[at + 4]);
 
         ftl.read(start, page)?;
         let sector_pages = page_u16(page, 11) / PAGE as u32;
@@ -56,6 +59,7 @@ impl Fat {
             data: table_pages.wrapping_mul(page.0[16] as u32).wrapping_add(table),
             cluster_pages: cluster_sectors * sector_pages,
             root: page.u32(44),
+            partition,
         })
     }
 

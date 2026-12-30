@@ -337,10 +337,38 @@ unsigned char const pretab[22] = {
  *
  * format rq_table: bit31-27=exponent bit26-0=mantissa
  */
-static
-uint32_t const rq_table[8207] = {
-# include "rq_table.dat"
-};
+static uint32_t rq_table[8207];
+
+/*
+ * It was a table of 32 KB in the program, too much to send to the iPod.
+ * The mantissa is the cube root of x^4 * 2^(3 * (28 - exponent)), rounded and
+ * always from 2^26 to 2^27. Numbers of more than 64 bits go as two parts.
+ */
+void rq_start(void)
+{
+  uint32_t x;
+
+  for (x = 1; x < 8207 && !rq_table[8206]; x++) {
+    uint64_t x4 = (uint64_t) (x * x) * (x * x), high;
+    uint32_t low, exponent = 2, mantissa = 0, bit;
+    int shift;
+
+    while (x4 >> (3 * (exponent - 1)))
+      exponent++;
+    shift = 3 * (28 - exponent) + 3;
+    high = shift >= 32 ? x4 << (shift - 32) : x4 >> (32 - shift);
+    low = shift >= 32 ? 0 : (uint32_t) (x4 << shift);
+    for (bit = 1 << 26; bit; bit >>= 1) {
+      uint32_t c = 2 * (mantissa | bit) - 1;
+      uint64_t square = (uint64_t) c * c;
+      uint64_t part = (square & 0xffffffff) * c;
+      uint64_t cube = (square >> 32) * c + (part >> 32);
+      if (cube < high || (cube == high && (uint32_t) part <= low))
+        mantissa |= bit;
+    }
+    rq_table[x] = mantissa | exponent << 27;
+  }
+}
 
 /*
  * fractional powers of two

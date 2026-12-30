@@ -39,5 +39,5 @@ SECTIONS
 }
 
 ASSERT(_start == 0x22000000, "_start must be at the load address")
-/* From there on the bootrom has its own data while it loads us. */
-ASSERT(_size < 0x28000, "image too big to be loaded")
+/* The bootrom refuses more than 128 KB, with 2 KB of header. */
+ASSERT(_size < 0x1F700, "image too big to be loaded")

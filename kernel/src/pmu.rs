@@ -140,6 +140,11 @@ fn battery_mv() -> Result<u32> {
     Ok(2500 + sum / 4 * 2000 / 1023)
 }
 
+/// Something gives power through the USB cable.
+pub fn cable() -> Result<bool> {
+    Ok(pmu_read(0x04)? & 0x08 != 0)
+}
+
 /// USB power present, charger enabled, not suspended and not finished.
 fn charging() -> Result<bool> {
     Ok(pmu_read(0x04)? & 0x08 != 0

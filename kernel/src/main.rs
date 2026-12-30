@@ -9,6 +9,7 @@ mod audio;
 mod battery;
 mod buzzer;
 mod canvas;
+mod disk;
 mod fat;
 mod font;
 mod ftl;
@@ -24,6 +25,7 @@ mod port;
 mod songs;
 mod storage;
 mod ui;
+mod usb;
 mod wheel;
 
 use core::arch::global_asm;
@@ -126,9 +128,17 @@ extern "C" fn main() -> ! {
     // SAFETY: main() runs once and nobody else uses it.
     let work = unsafe { &mut *(&raw mut WORK) };
     let mut player: Option<Player> = None;
+    static mut USB: usb::Usb = usb::Usb::new();
+    // SAFETY: as before.
+    let usb = unsafe { &mut *(&raw mut USB) };
+    let mut cable = false;
     wheel::start();
     loop {
         let old = state;
+        if let Some(Ok(memory)) = &mut storage {
+            usb.poll(memory);
+        }
+        state.usb = usb.connected();
         state.plug(headphones);
         if let Some(raw) = wheel::poll() {
             queue.push(raw);
@@ -223,6 +233,9 @@ extern "C" fn main() -> ! {
             player = None;
             (state.playing, state.paused) = (None, false);
             draw(ui::SCREEN, &state, &rows, &mut queue);
+            // Nobody answers the computer meanwhile: go away and come back.
+            usb.stop();
+            (state.usb, cable) = (false, false);
             state.port_result = match &mut storage {
                 Some(Ok(memory)) => Some(port::run(memory, &ports[index], state.volume)),
                 _ => None,
@@ -289,6 +302,14 @@ extern "C" fn main() -> ! {
                 headphones = plugged;
             }
             last_plugged = plugged;
+            let plugged = pmu::cable().unwrap_or(cable);
+            if plugged != cable {
+                cable = plugged;
+                usb.stop();
+                if cable && let Ok(memory) = storage.get_or_insert_with(Storage::mount) {
+                    let _ = usb.start(memory.blocks());
+                }
+            }
         }
     }
 }

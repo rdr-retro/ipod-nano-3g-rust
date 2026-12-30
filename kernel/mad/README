@@ -4,3 +4,6 @@ and II (layer12.c) are left out.
 
 config.h, codeclib.h and mp3.c are ours: what Rockbox gives to the library, and the
 three functions that src/mp3.rs uses.
+
+In layer3.c the table rq_table (rq_table.dat, not used any more) is worked out the
+first time, to save 32 KB: it differs from the original in the last bit at most.

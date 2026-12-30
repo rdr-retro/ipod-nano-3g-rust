@@ -238,6 +238,8 @@ pub struct State {
     /// `None` when the battery could not be read.
     pub battery: Option<Battery>,
     pub headphones: bool,
+    /// A computer sees us as a disk.
+    pub usb: bool,
     /// Song that is playing, by its place in the list.
     pub playing: Option<usize>,
     /// Changes every time a song has to start.
@@ -288,6 +290,7 @@ impl State {
             awake: true,
             battery: None,
             headphones: false,
+            usb: false,
             playing: None,
             starts: 0,
             paused: false,
@@ -530,6 +533,9 @@ const HINT: Rect = rect(0, 195, 320, font::HEIGHT);
 /// How the sound is doing, to find faults.
 const HEALTH: Rect = rect(0, 220, 320, font::HEIGHT);
 const HEADPHONES: Rect = rect(264, 4, 15, 12);
+const USB: Rect = rect(240, 4, 17, 11);
+/// Both of them.
+const SIGNS: Rect = rect(240, 0, 39, BAR_HEIGHT);
 
 /// What has to be redrawn at once to go from `old` to `new`. In the lists,
 /// PICTURE has to be redrawn as well when the selection changes.
@@ -562,8 +568,8 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
             out[3] = Some(line(BATTERY_LINE));
         }
     }
-    if old.headphones != new.headphones {
-        out[4] = Some(HEADPHONES);
+    if (old.headphones, old.usb) != (new.headphones, new.usb) {
+        out[4] = Some(SIGNS);
     }
     if new.page == Page::Ports
         && (old.ports, old.port, old.launch, old.port_result) != (new.ports, new.port, new.launch, new.port_result)
@@ -631,6 +637,16 @@ fn bar(s: &State, c: &mut Canvas) {
     };
     c.centred(title, 2, BLACK);
     battery(s.battery, c);
+    if s.usb {
+        // A line with an arrow, and two branches.
+        c.shape(USB, DARK, |x, y| {
+            let line = y == 5 && x <= 14 || (2..=3).contains(&(x - 11)) && (y - 5).abs() <= 16 - x - 1;
+            let start = (x - 2) * (x - 2) + (y - 5) * (y - 5) <= 5;
+            let up = x + y == 9 && y >= 1 && y <= 5 || y <= 1 && (8..=10).contains(&x);
+            let down = y == x && (5..=9).contains(&x) || (8..=10).contains(&y) && (10..=12).contains(&x);
+            line || start || up || down
+        });
+    }
     if s.headphones {
         // A band and two pads.
         c.shape(HEADPHONES, DARK, |x, y| {

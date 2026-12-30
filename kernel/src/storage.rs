@@ -1,5 +1,6 @@
 //! The iPod's internal memory, read only: chip, translation layer and FAT32.
 
+use crate::disk::{self, Pages};
 use crate::fat::{Entry, Fat, File, Reader};
 use crate::ftl::{Error, Ftl, Page};
 use crate::nand::{self, Chips};
@@ -59,6 +60,11 @@ impl Mounted {
         }
     }
 
+    /// Blocks of the disk that the computer sees.
+    pub fn blocks(&self) -> u32 {
+        (self.fat.partition.1.saturating_add(disk::GAP) / 2).max(1)
+    }
+
     /// See Fat::list(). `None` is the root.
     pub fn files(&mut self, folder: Option<Entry>, skip: usize, out: &mut [Entry]) -> Result<usize, Code> {
         let Storage { ftl, page, .. } = &mut *self.storage;
@@ -112,5 +118,20 @@ fn code(error: Error) -> Code {
         Error::NotFound => 4,
         Error::NoVfl(bank) => 10 + bank,
         Error::BadContext(which) => 100 + which as u32,
+    }
+}
+
+/// The whole disk, for the computer at the other side of the USB cable.
+impl Pages for Mounted {
+    fn read(&mut self, page: u32, out: &mut [u8]) -> bool {
+        let Storage { ftl, page: buffer, .. } = &mut *self.storage;
+        let (start, pages, kind) = self.fat.partition;
+        if page < disk::GAP {
+            disk::gap(page, pages, kind, out);
+            return true;
+        }
+        let good = ftl.read(start.wrapping_add(page - disk::GAP), buffer).is_ok();
+        out.copy_from_slice(&buffer.0);
+        good
     }
 }

@@ -29,8 +29,11 @@ uint32_t mp3_size(void)
     return sizeof(struct mp3);
 }
 
+void rq_start(void);
+
 void mp3_init(struct mp3 *m)
 {
+    rq_start(); /* only the first time */
     memset(m, 0, sizeof *m);
     m->frame.overlap = &m->overlap;
     /* The second one is for decoding with two processors */
