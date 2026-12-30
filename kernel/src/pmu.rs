@@ -42,11 +42,11 @@ fn iic_init() -> Result {
     iic_wr(IICSTA2, 0x3F00)?;
     iic_ready()
 }
-fn iic_start(read: bool) -> Result {
+fn iic_start(slave: u8, read: bool) -> Result {
     let mode = if read { 0x80 } else { 0xC0 };
     iic_wr(IICCON, 1 << 7)?;
     iic_wr(IICSTAT, mode)?;
-    iic_wr(IICDS, (PMU | read as u8) as u32)?;
+    iic_wr(IICDS, (slave | read as u8) as u32)?;
     iic_wr(IICSTAT, mode | 0x30)?;
     iic_wait_ack()
 }
@@ -65,17 +65,21 @@ fn iic_stop() -> Result {
 }
 
 fn pmu_write(reg: u8, val: u8) -> Result {
-    let sent = iic_start(false)
+    write_to(PMU, reg, val)
+}
+/// Sends two bytes to any chip of the bus.
+pub fn write_to(slave: u8, reg: u8, val: u8) -> Result {
+    let sent = iic_start(slave, false)
         .and_then(|_| iic_send(reg))
         .and_then(|_| iic_send(val));
     iic_stop()?;
     sent
 }
 fn pmu_read(reg: u8) -> Result<u8> {
-    let sent = iic_start(false).and_then(|_| iic_send(reg));
+    let sent = iic_start(PMU, false).and_then(|_| iic_send(reg));
     iic_stop()?;
     sent?;
-    let val = iic_start(true).and_then(|_| {
+    let val = iic_start(PMU, true).and_then(|_| {
         iic_ready()?;
         wr(IICCON, rd(IICCON) & !0x80); // NAK: single byte
         iic_wait_io()?;

@@ -2,13 +2,14 @@
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
 - Phase 2: click wheel, five buttons and hold switch. Working on hardware (commit `4cb0a12`).
-- Phase 3: tiny operating system, about 35 KB, loaded into RAM (nothing is installed).
+- Phase 3: tiny operating system, about 110 KB, loaded into RAM (nothing is installed).
   - Top bar with a battery icon. Its accuracy is not checked yet.
   - Main menu split in two: list on the left, picture on the right.
   - Settings: brightness, light timeout, wheel speed, about. They are lost on restart.
   - Files: browses the internal memory, read only. Working on hardware.
-  - Music: the songs in the iPod's database, sorted by title, with artist, album and
-    duration. Working on hardware. At most 384 songs. There is no sound yet.
+  - Music: the songs in the iPod's database, sorted by title (1000 at most). Plays MP3
+    through the headphones, with volume, pause, next and previous. Working on hardware.
+    Other formats (AAC, ALAC, WAV) do not play yet. This model has no speaker, only a buzzer.
 
 ## Hardware Identification
 
@@ -71,9 +72,12 @@ ipod-nano-3g-rust/
 ├── kernel/
 │   ├── Cargo.toml
 │   ├── build.rs     # Passes linker.ld to the linker
-│   ├── linker.ld
+│   ├── linker.ld    # Memory map
+│   ├── mad/         # libmad, the MP3 decoder (C and assembly, GPLv2 or later)
 │   └── src/
+│       ├── boot.s     # First code: turns on the external memory and moves the system there
 │       ├── main.rs    # Startup and main loop
+│       ├── mmu.rs     # Memory map and caches
 │       ├── hw.rs      # Register access, clocks, timer, GPIO
 │       ├── pmu.rs     # I2C and PMU: supply rails, backlight, hold switch, battery
 │       ├── battery.rs # Battery voltage to charge level
@@ -87,7 +91,10 @@ ipod-nano-3g-rust/
 │       ├── ftl.rs     # Apple's flash translation layer, read only (also builds on a PC)
 │       ├── fat.rs     # FAT32, read only (also builds on a PC)
 │       ├── songs.rs   # Song list from iTunesDB, read only (also builds on a PC)
-│       └── storage.rs # The four above together
+│       ├── storage.rs # The four above together
+│       ├── audio.rs   # Headphones (I2S, DMA, WM1870 codec) and buzzer
+│       ├── mp3.rs     # Binding to libmad
+│       └── player.rs  # Plays a file
 ├── tools/font.py      # Packs a BDF font into font.rs
 ├── backup/          # Apple's original firmware 1.1.3 (not in git)
 └── research/        # Third-party sources (not in git; setup.sh fetches wInd3x)
@@ -102,8 +109,6 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 - wInd3x always enters at offset 0, so `_start` must be first (`linker.ld` checks it).
 - The PMU is on I2C bus 0 (`0x3C600000`). Its supply rails are set before using the LCD.
 - GPIO ports are `0x20` bytes apart.
-- The stack top is `0x22020000`. There is no `.bss` zeroing, so `linker.ld` rejects a `.bss`.
-
 - The panel needs time after power-up and a software reset (`0x01`). Without them it once
   stayed white. Toggling Hold initialises it again.
 - The bootrom leaves PCLK at 27 MHz. We raise it to 54 MHz, the speed Rockbox uses with
@@ -114,13 +119,16 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
   the raw packets; the reason is unknown). `RightFix` in `wheel.rs` tells them apart by the
   finger position: 0 = MENU, 24 = `>>`, 48 = PLAY, 72 = `<<`. Pressing the centre while
   touching the right side therefore counts as `>>`.
-- Everything runs in the 256 KB of IRAM; the 32 MB of SDRAM are not used. The screen image
-  is at `0x2201A000` (150 KB) and the storage tables at `0x22009000` (60 KB), see `linker.ld`.
+- The image is loaded in the internal memory (IRAM) and moves to the 32 MB of external
+  memory (SDRAM), which is cached. The memory map is in `linker.ld`. IRAM is not cached: the
+  NAND and DMA controllers write there. Sound goes through a buffer of 128 KB seen without
+  cache.
 - Internal memory: only the 4 GB unit with four Hynix `A514D3AD` chips is supported; any
   other one gives an error. There are no program or erase commands in the code. If the disk
   was not closed cleanly (usual after a forced reset), the tables are rebuilt in memory only.
 - Errors shown by Music and Files: 1 = the chip did not answer or data beyond correction, 2 = page of
-  another place, 3 = out of range, 4 = no database, 107 = database not understood, 10 to 13 = no bad-block table in that bank, 100 or more = bad context or no
+  another place, 3 = out of range, 4 = no database, 107 = database not understood, 50 = no answer
+  from the sound chip, 51 = not an MP3, 10 to 13 = no bad-block table in that bank, 100 or more = bad context or no
   FAT32 partition, 0 or a big number = ID of an unknown chip.
 - The battery is read every 5 seconds: green, red at 20% or less, a bolt while charging,
   empty if it cannot be read.
@@ -187,7 +195,8 @@ Looks for `05ac:1262` (disk mode) or `05ac:1223` (DFU mode).
 
 GPL-2.0-or-later (see `LICENSE`). The LCD panel sequences and hardware setup are derived
 from Rockbox: `lcd-nano3g.c` is (C) 2017 Cástor Muñoz, and `nand-nano3g.c` and
-`ftl-nano3g.c` are (C) 2009 Michael Sparmann and (C) 2026 Andrew Rice. The font is Adobe
+`ftl-nano3g.c` are (C) 2009 Michael Sparmann and (C) 2026 Andrew Rice. libmad is
+(C) 2000-2004 Underbit Technologies, Inc., with the changes made by Rockbox. The font is Adobe
 Helvetica, with its own licence in `font.rs`.
 
 Apple's firmware is not included. It can be downloaded from Apple:

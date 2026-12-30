@@ -1,0 +1,6 @@
+libmad 0.15.1b, (C) 2000-2004 Underbit Technologies, Inc., GPL version 2 or later,
+as modified by Rockbox (lib/rbcodec/codecs/libmad). Unchanged except that layers I
+and II (layer12.c) are left out.
+
+config.h, codeclib.h and mp3.c are ours: what Rockbox gives to the library, and the
+three functions that src/mp3.rs uses.

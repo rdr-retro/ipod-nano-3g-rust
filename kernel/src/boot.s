@@ -1,0 +1,113 @@
+@ First code to run, from 0x22000000 (internal memory): turns on the external
+@ memory with the setup of Rockbox's bootloader, moves the system there and
+@ jumps to it.
+.section .text.start, "ax", %progbits
+.global _start
+.arm
+_start:
+    msr cpsr_c, #0xd3               @ supervisor mode, IRQ and FIQ off
+    mrc p15, 0, r0, c1, c0, 0
+    bic r0, r0, #0x1000             @ instruction cache off
+    bic r0, r0, #0x5                @ MMU and data cache off
+    mcr p15, 0, r0, c1, c0, 0
+1:  mrc p15, 0, apsr_nzcv, c7, c10, 3 @ clean the data cache
+    bne 1b
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4      @ drain the write buffer
+    mcr p15, 0, r0, c7, c5, 0       @ invalidate the instruction cache
+
+    ldr r0, =0x3c500000             @ memory clock on
+    ldr r1, [r0]
+    bic r1, r1, #0x80000000
+    str r1, [r0]
+
+    ldr r0, =setup
+    ldr r1, =setup_end
+    bl write_pairs
+    ldr r2, =0x38100000             @ memory controller
+    ldr r3, [r2, #0x314]
+    bic r3, r3, #0x10
+    str r3, [r2, #0x314]
+    add r4, r2, #0x2c
+    mov r5, #0x24
+2:  ldr r3, [r4]
+    bic r3, r3, #0x01000000
+    str r3, [r4], #4
+    subs r5, r5, #1
+    bne 2b
+    ldr r3, =0x540
+    str r3, [r2, #0x1cc]
+    ldr r3, [r2, #0x1d4]
+    orr r3, r3, #0x80
+    str r3, [r2, #0x1d4]
+    ldr r0, =commands
+    ldr r1, =commands_end
+    bl write_pairs
+    ldr r2, =0x38100000
+    ldr r3, [r2, #0x08]
+    orr r3, r3, #0x61000            @ automatic refresh
+    str r3, [r2, #0x08]
+    mov r5, #0x10000
+3:  subs r5, r5, #1
+    bne 3b
+
+    ldr r0, =_system_load           @ copy the system
+    ldr r1, =_system
+    ldr r2, =_system_end
+4:  ldr r3, [r0], #4
+    str r3, [r1], #4
+    cmp r1, r2
+    blo 4b
+    ldr r2, =_bss_end               @ and clear its variables
+    mov r3, #0
+5:  cmp r1, r2
+    strlo r3, [r1], #4
+    blo 5b
+
+    ldr sp, =_stack_top
+    ldr pc, =main
+
+write_pairs:                        @ address, value; from r0 to r1
+    ldmia r0!, {r2, r3}
+    str r3, [r2]
+    cmp r0, r1
+    blo write_pairs
+    bx lr
+.ltorg
+
+setup:
+    .word 0x38100000, 0x1000100d
+    .word 0x381000f0, 0
+    .word 0x38100008, 0x4105d
+    .word 0x38100010, 0x1fb621
+    .word 0x38100200, 0x1845
+    .word 0x38100204, 0x1845
+    .word 0x38100210, 0x1800
+    .word 0x38100214, 0x1800
+    .word 0x38100220, 0x1845
+    .word 0x38100224, 0x1845
+    .word 0x38100230, 0x1885
+    .word 0x38100234, 0x1885
+    .word 0x38100014, 0x19
+    .word 0x38100018, 0x19
+    .word 0x3810001c, 0x790682b
+setup_end:
+
+@ Commands to the memory chip. 0x33 = nothing, 0x233 = close all banks,
+@ 0x333 = refresh, 0x133 = set the mode in 0x3810000c.
+.macro command value, empty
+    .word 0x38100004, \value
+    .rept \empty
+    .word 0x38100004, 0x33
+    .endr
+.endm
+commands:
+    command 0x33, 1
+    command 0x233, 3
+    command 0x333, 3
+    command 0x333, 3
+    .word 0x3810000c, 0x33
+    command 0x133, 3
+    .word 0x3810000c, 0x8040
+    command 0x133, 3
+commands_end:

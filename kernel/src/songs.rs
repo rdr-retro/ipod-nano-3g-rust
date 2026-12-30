@@ -9,7 +9,7 @@ use crate::fat::Reader;
 use crate::ftl::{Error, Nand, Result};
 
 /// More songs than this are left out.
-pub const MAX: usize = 384;
+pub const MAX: usize = 1000;
 const TEXT: usize = 40;
 const KEY: usize = 12;
 
@@ -105,6 +105,21 @@ impl Songs {
     }
 }
 
+impl Songs {
+    /// Path of the sound file, with the folders after colons.
+    pub fn path<N: Nand>(&self, file: &mut Reader<N>, index: usize) -> Result<Name> {
+        let song = self.keys[..self.count].get(index).ok_or(Error::NotFound)?.at;
+        let mut path = Name::EMPTY;
+        each_text(file, song, |file, kind, at| {
+            if kind == 2 {
+                path = read_text(file, at)?;
+            }
+            Ok(())
+        })?;
+        Ok(path)
+    }
+}
+
 struct Block {
     header: u32,
     size: u32,
@@ -125,24 +140,36 @@ impl Block {
 }
 
 fn read_song<N: Nand>(file: &mut Reader<N>, at: u32) -> Result<Song> {
-    let block = Block::read(file, at, b"mhit")?;
-    let texts = file.u32(at + 0x0C)?;
-    let mut song = Song { seconds: file.u32(at + 0x28)? / 1000, ..Song::EMPTY };
-    let mut at = at + block.header;
+    let mut song = Song { seconds: file.u32(at.saturating_add(0x28))? / 1000, ..Song::EMPTY };
+    each_text(file, at, |file, kind, at| {
+        let to = match kind {
+            1 => &mut song.title,
+            3 => &mut song.album,
+            4 => &mut song.artist,
+            _ => return Ok(()),
+        };
+        *to = read_text(file, at)?;
+        Ok(())
+    })?;
+    Ok(song)
+}
+
+/// Calls `each` with the kind and the place of every text of a song.
+fn each_text<N: Nand>(
+    file: &mut Reader<N>,
+    song: u32,
+    mut each: impl FnMut(&mut Reader<N>, u32, u32) -> Result,
+) -> Result {
+    let block = Block::read(file, song, b"mhit")?;
+    let texts = file.u32(song + 0x0C)?;
+    let mut at = song + block.header;
     for _ in 0..texts.min(50) {
         let size = Block::read(file, at, b"mhod")?.size;
-        let to = match file.u32(at + 0x0C)? {
-            1 => Some(&mut song.title),
-            3 => Some(&mut song.album),
-            4 => Some(&mut song.artist),
-            _ => None,
-        };
-        if let Some(to) = to {
-            *to = read_text(file, at)?;
-        }
+        let kind = file.u32(at + 0x0C)?;
+        each(file, kind, at)?;
         at = at.saturating_add(size);
     }
-    Ok(song)
+    Ok(())
 }
 
 /// Text of an mhod block: UTF-16, or UTF-8 in some databases.

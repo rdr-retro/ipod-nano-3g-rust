@@ -7,6 +7,19 @@ BIN="$HOME/arm-tools/usr/bin/arm-none-eabi"
 ELF="${CARGO_TARGET_DIR:-target}"/armv5te-none-eabi/release/kernel
 
 cd "$ROOT/kernel"
+
+# The MP3 decoder, in C and assembly
+OUT=target/mad
+if [ ! -e "$OUT/libmad.a" ] || [ -n "$(find mad "$0" -newer "$OUT/libmad.a" 2>/dev/null)" ]; then
+    rm -rf "$OUT"
+    mkdir -p "$OUT"
+    for f in mad/*.c mad/*.S; do
+        "$BIN-gcc" -mcpu=arm926ej-s -marm -O2 -ffreestanding -w -ffunction-sections -fdata-sections \
+            -Imad -Imad/include -c "$f" -o "$OUT/$(basename "$f").o"
+    done
+    "$BIN-ar" rcs "$OUT/libmad.a" "$OUT"/*.o
+fi
+
 RUSTC_BOOTSTRAP=1 cargo build --release
 "$BIN-objcopy" -O binary "$ELF" kernel.bin
 

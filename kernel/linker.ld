@@ -1,27 +1,42 @@
 ENTRY(_start)
 
+/* Memory map
+   0x08000000  system: code, constants and variables, cached
+   0x09E00000  top of the stack, then the sound buffer (128 KB, not cached)
+   0x09FFC000  page table
+   0x22000000  what is loaded: boot.s and the system, which it moves away
+   0x22006000  tables of the internal memory (storage.rs), 72 KB
+   0x2201A000  screen image, 320 * 240 * 2 bytes
+   0x2203F800  list of sound blocks, 1 KB
+   The internal memory is not cached: the NAND and DMA controllers use it. */
 SECTIONS
 {
-    . = 0x22000000;
+    /* wInd3x's hook always enters at offset 0. */
+    .boot 0x22000000 : { KEEP(*(.text.start)) . = ALIGN(4); }
+    _system_load = LOADADDR(.boot) + SIZEOF(.boot);
 
-    /* wInd3x's hook always enters at offset 0: _start must come first. */
-    .text : { KEEP(*(.text.start)) *(.text .text.*) }
-    .rodata : ALIGN(4) { *(.rodata .rodata.*) }
-    .data : ALIGN(4) { *(.data .data.*) }
-    .bss : ALIGN(4) { *(.bss .bss.* COMMON) }
+    .system 0x08000000 : AT(_system_load)
+    {
+        _system = .;
+        *(.text .text.*)
+        . = ALIGN(4);
+        *(.rodata .rodata.*)
+        . = ALIGN(4);
+        *(.data .data.*)
+        . = ALIGN(4);
+        _system_end = .;
+    }
+    .bss (NOLOAD) : { *(.bss .bss.* COMMON) . = ALIGN(4); _bss_end = .; }
 
-    _end = .;
-    /* IRAM ends at 0x22040000. The screen image takes 320 * 240 * 2 bytes near the
-       end, and the stack grows down from it. */
+    _size = SIZEOF(.boot) + SIZEOF(.system);
+    _stack_top = 0x09E00000;
+    _storage = 0x22006000;
     _image = 0x2201A000;
-    _stack_top = _image;
-    /* Tables of the internal memory (storage.rs), up to 0x22018000. The stack
-       has the 8 KB from there to the image. */
-    _storage = 0x22009000;
+    _blocks = 0x2203F800;
 
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }
 }
 
 ASSERT(_start == 0x22000000, "_start must be at the load address")
-ASSERT(SIZEOF(.bss) == 0, ".bss is not zeroed by _start")
-ASSERT(. <= _storage, "image overlaps the storage tables")
+/* From there on the bootrom has its own data while it loads us. */
+ASSERT(_size < 0x28000, "image too big to be loaded")

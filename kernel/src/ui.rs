@@ -55,6 +55,8 @@ static WHEEL: [&[u8]; 3] = [b"Lenta", b"Normal", b"R\xE1pida"];
 static WHEEL_CLICKS: [i32; 3] = [12, 8, 5];
 
 pub const MAX_BRIGHTNESS: i32 = 31;
+/// As in audio.rs.
+pub const MAX_VOLUME: i32 = 30;
 const CLICKS_PER_LEVEL: i32 = 3;
 
 impl Item {
@@ -230,6 +232,19 @@ pub struct State {
     pub awake: bool,
     /// `None` when the battery could not be read.
     pub battery: Option<Battery>,
+    pub headphones: bool,
+    /// Song that is playing, by its place in the list.
+    pub playing: Option<usize>,
+    /// Changes every time a song has to start.
+    pub starts: u8,
+    pub paused: bool,
+    /// Seconds played.
+    pub seconds: u32,
+    /// Why it could not play.
+    pub play_error: Option<u32>,
+    pub volume: i32,
+    /// Times that the buzzer has been asked to sound.
+    pub beeps: u8,
     /// Bytes taken by the whole system.
     size: u32,
     buttons: Buttons,
@@ -251,6 +266,14 @@ impl State {
             wheel: 1,
             awake: true,
             battery: None,
+            headphones: false,
+            playing: None,
+            starts: 0,
+            paused: false,
+            seconds: 0,
+            play_error: None,
+            volume: 12, // soft
+            beeps: 0,
             size,
             buttons: Buttons(0),
             finger: None,
@@ -307,16 +330,69 @@ impl State {
             if self.page != Page::Files || !self.files.leave() {
                 self.open(self.page.parent());
             }
+        } else if pressed.has(Buttons::PLAY) {
+            self.paused = !self.paused && self.playing.is_some();
+        } else if self.page == Page::Song && pressed.has(Buttons::RIGHT) {
+            self.skip(1);
+        } else if self.page == Page::Song && pressed.has(Buttons::LEFT) {
+            self.skip(-1);
         } else if pressed.has(Buttons::SELECT | Buttons::RIGHT) {
             self.enter(rows);
         }
         active
     }
 
+    /// Unplugging the headphones pauses the song.
+    pub fn plug(&mut self, headphones: bool) {
+        self.paused |= self.headphones && !headphones && self.playing.is_some();
+        self.headphones = headphones;
+    }
+
+    /// Starts the selected song, or beeps if nobody could hear it.
+    fn play(&mut self) {
+        if self.headphones {
+            self.playing = Some(self.songs.selected);
+            self.starts = self.starts.wrapping_add(1);
+            self.play_error = None;
+        } else {
+            self.playing = None;
+            self.beeps = self.beeps.wrapping_add(1);
+        }
+        self.paused = false;
+        self.seconds = 0;
+    }
+
+    fn skip(&mut self, songs: i32) {
+        self.songs.select(self.songs.selected as i32 + songs);
+        self.play();
+    }
+
+    /// To be called when a song ends: goes on with the next one.
+    pub fn song_over(&mut self) {
+        let Some(song) = self.playing.take() else { return };
+        self.seconds = 0;
+        if song + 1 < self.songs.total {
+            // The list follows, if it was on the song that was playing.
+            if self.songs.selected == song {
+                self.songs.select(song as i32 + 1);
+            }
+            self.playing = Some(song + 1);
+            self.starts = self.starts.wrapping_add(1);
+        }
+    }
+
     fn enter(&mut self, rows: &Rows) {
         match self.page {
             Page::Files => self.files.enter(rows),
-            Page::Music if self.songs.chosen().is_some() => return self.open(Page::Song),
+            Page::Music if self.songs.chosen().is_some() => {
+                self.open(Page::Song);
+                // Coming back to the song that is playing does not restart it.
+                if self.playing != Some(self.songs.selected) {
+                    self.play();
+                }
+            }
+            Page::Song if self.playing != Some(self.songs.selected) => self.play(),
+            Page::Song => self.paused = !self.paused,
             _ => {}
         }
         let Some(items) = self.page.items() else { return };
@@ -347,6 +423,11 @@ impl State {
     fn turn(&mut self, clicks: i32) {
         let step = WHEEL_CLICKS[self.wheel as usize];
         let residue = self.residue + clicks;
+        if self.page == Page::Song {
+            self.volume = (self.volume + residue / CLICKS_PER_LEVEL).clamp(0, MAX_VOLUME);
+            self.residue = residue % CLICKS_PER_LEVEL;
+            return;
+        }
         if let Some(list) = self.long_list() {
             list.select(list.selected as i32 + residue / step);
             self.residue = residue % step;
@@ -368,7 +449,7 @@ impl State {
     pub fn long_list(&mut self) -> Option<&mut List> {
         match self.page {
             Page::Files => Some(&mut self.files.list),
-            Page::Music => Some(&mut self.songs),
+            Page::Music | Page::Song => Some(&mut self.songs),
             _ => None,
         }
     }
@@ -412,11 +493,15 @@ const fn line(i: i32) -> Rect {
     rect(0, 60 + i * 30, 320, font::HEIGHT)
 }
 const BATTERY_LINE: i32 = 1;
+/// In the page of a song: time and progress, then the state below.
+const TIME: Rect = rect(0, 145, 320, 38);
+const HINT: Rect = rect(0, 195, 320, font::HEIGHT);
+const HEADPHONES: Rect = rect(264, 4, 15, 12);
 
 /// What has to be redrawn at once to go from `old` to `new`. In the lists,
 /// PICTURE has to be redrawn as well when the selection changes.
-pub fn changes(old: &State, new: &State) -> [Option<Rect>; 4] {
-    let mut out = [None; 4];
+pub fn changes(old: &State, new: &State) -> [Option<Rect>; 7] {
+    let mut out = [None; 7];
     if old.page != new.page {
         out[0] = Some(SCREEN);
         return out;
@@ -444,6 +529,21 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 4] {
             out[3] = Some(line(BATTERY_LINE));
         }
     }
+    if old.headphones != new.headphones {
+        out[4] = Some(HEADPHONES);
+    }
+    if new.page == Page::Song {
+        if old.songs != new.songs {
+            out[0] = Some(SCREEN);
+        }
+        if (old.playing, old.seconds) != (new.playing, new.seconds) {
+            out[5] = Some(TIME);
+        }
+        let hint = |s: &State| (s.headphones, s.playing, s.paused, s.volume, s.play_error);
+        if hint(old) != hint(new) {
+            out[6] = Some(HINT);
+        }
+    }
     out
 }
 
@@ -468,7 +568,7 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
     match s.page {
         Page::Main | Page::Settings => list(s, c),
         Page::Music => songs(&s.songs, rows, c),
-        Page::Song => song(&rows.songs[s.songs.selected - s.songs.first], c),
+        Page::Song => song(s, &rows.songs[s.songs.selected - s.songs.first], c),
         Page::Files => files(&s.files.list, rows, c),
         Page::Brightness => {
             c.centred(b"Gira la rueda", 100, BLACK);
@@ -488,6 +588,14 @@ fn bar(s: &State, c: &mut Canvas) {
     };
     c.centred(title, 2, BLACK);
     battery(s.battery, c);
+    if s.headphones {
+        // A band and two pads.
+        c.shape(HEADPHONES, DARK, |x, y| {
+            let (x, y) = (x - 7, y - 7);
+            let band = y <= 0 && (26..=52).contains(&(x * x + y * y));
+            band || (1..=4).contains(&y) && (4..=7).contains(&x.abs())
+        });
+    }
 }
 
 fn list(s: &State, c: &mut Canvas) {
@@ -546,16 +654,39 @@ fn title(song: &Song) -> &[u8] {
     if song.title.get().is_empty() { b"Sin t\xEDtulo" } else { song.title.get() }
 }
 
-fn song(song: &Song, c: &mut Canvas) {
+fn song(s: &State, song: &Song, c: &mut Canvas) {
     c.centred(cut(title(song), 300), 65, BLACK);
     c.centred(cut(song.artist.get(), 300), 92, GREY);
     c.centred(cut(song.album.get(), 300), 114, GREY);
+
+    let active = s.playing == Some(s.songs.selected);
     let mut time = Text::new();
-    time.number(song.seconds / 60);
-    time.push(b":");
-    time.push(&[b'0' + (song.seconds % 60 / 10) as u8, b'0' + (song.seconds % 10) as u8]);
-    c.centred(time.bytes(), 145, BLACK);
-    c.centred(b"A\xFAn no s\xE9 reproducir", 190, GREY);
+    if active {
+        time.time(s.seconds);
+        time.push(b" / ");
+    }
+    time.time(song.seconds);
+    c.centred(time.bytes(), TIME.y, BLACK);
+    if active {
+        let bar = rect(40, TIME.y + 26, 240, 6);
+        let done = bar.w as u32 * s.seconds.min(song.seconds) / song.seconds.max(1);
+        c.fill(bar, TRACK);
+        c.fill(Rect { w: done as i32, ..bar }, BLUE);
+    }
+
+    let mut hint = Text::new();
+    if let Some(error) = s.play_error {
+        hint.push(b"No puedo reproducirla: error ");
+        hint.number(error);
+    } else if !s.headphones {
+        hint.push(b"Conecta unos auriculares");
+    } else if active && s.paused {
+        hint.push(b"En pausa");
+    } else {
+        hint.push(b"Volumen ");
+        hint.number(s.volume as u32);
+    }
+    c.centred(hint.bytes(), HINT.y, GREY);
 }
 
 fn files(list: &List, rows: &Rows, c: &mut Canvas) {
@@ -717,6 +848,12 @@ impl Text {
             self.number(n / 10);
         }
         self.push(&[b'0' + (n % 10) as u8]);
+    }
+    /// Minutes and seconds.
+    fn time(&mut self, seconds: u32) {
+        self.number(seconds / 60);
+        self.push(b":");
+        self.push(&[b'0' + (seconds % 60 / 10) as u8, b'0' + (seconds % 10) as u8]);
     }
     fn bytes(&self) -> &[u8] {
         &self.buffer[..self.len]

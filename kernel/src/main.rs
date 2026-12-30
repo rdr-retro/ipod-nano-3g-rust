@@ -5,6 +5,7 @@
 #![no_std]
 #![no_main]
 
+mod audio;
 mod battery;
 mod canvas;
 mod fat;
@@ -12,8 +13,11 @@ mod font;
 mod ftl;
 mod hw;
 mod lcd;
+mod mmu;
+mod mp3;
 mod nand;
 mod panel;
+mod player;
 mod pmu;
 mod songs;
 mod storage;
@@ -24,37 +28,15 @@ use core::arch::global_asm;
 use core::panic::PanicInfo;
 use canvas::{Canvas, PIXELS};
 use hw::{delay_ms, now_us};
+use player::{Player, Work};
 use storage::{Mounted, Storage};
 use ui::{Rows, State};
 use wheel::Queue;
 
-global_asm!(
-    ".section .text.start,\"ax\",%progbits",
-    ".global _start",
-    ".arm",
-    "_start:",
-    "msr cpsr_c, #0xd3", // supervisor mode, IRQ and FIQ off
-    "mrc p15, 0, r0, c1, c0, 0",
-    "bic r0, r0, #0x1000", // icache off
-    "bic r0, r0, #0x5",    // MMU and dcache off
-    "mcr p15, 0, r0, c1, c0, 0",
-    "1: mrc p15, 0, apsr_nzcv, c7, c10, 3", // clean dcache
-    "bne 1b",
-    "mov r0, #0",
-    "mcr p15, 0, r0, c7, c10, 4", // drain write buffer
-    "mcr p15, 0, r0, c7, c5, 0",  // invalidate icache
-    "mrc p15, 0, r0, c1, c0, 0",
-    "orr r0, r0, #0x1000", // icache back on
-    "mcr p15, 0, r0, c1, c0, 0",
-    "ldr sp, =_stack_top",
-    "bl main",
-    "2: b 2b",
-    ".ltorg",
-);
+global_asm!(include_str!("boot.s"), options(raw));
 
 unsafe extern "C" {
-    static _start: u8;
-    static _end: u8; // linker.ld, like the next one
+    static _size: u8; // these two are in linker.ld
     static mut _image: [u16; PIXELS];
 }
 
@@ -89,7 +71,7 @@ fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mou
     let page = state.page;
     let Some(list) = state.long_list() else { return };
     list.loaded(match storage.get_or_insert_with(Storage::mount) {
-        Ok(mounted) if page == ui::Page::Music => mounted.songs(list.first, &mut rows.songs),
+        Ok(mounted) if page != ui::Page::Files => mounted.songs(list.first, &mut rows.songs),
         Ok(mounted) => mounted.files(folder, list.first, &mut rows.files),
         Err(code) => Err(*code),
     });
@@ -112,6 +94,7 @@ fn draw(area: ui::Rect, state: &State, rows: &Rows, queue: &mut Queue) {
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
+    mmu::start();
     hw::clocks_init();
     hw::gpio_init();
     // Without the PMU there is no backlight either, so nothing to report.
@@ -119,21 +102,27 @@ extern "C" fn main() -> ! {
     pmu::backlight(0);
     delay_ms(300); // let the rails and the panel settle
 
-    let mut state = State::new((&raw const _end as u32) - (&raw const _start as u32));
+    let mut state = State::new(&raw const _size as u32);
     state.battery = pmu::battery().ok();
     let mut rows = Rows::EMPTY;
     show(&state, &rows);
 
     let mut queue = Queue::new();
     let mut held = false;
+    let mut headphones = audio::headphones();
     let mut picture_pending = false;
     let (mut last_packet, mut last_hold, mut last_battery) = (now_us(), now_us(), now_us());
     let mut last_touch = now_us();
     let since = |start: u32| now_us().wrapping_sub(start);
-    let mut storage = None;
+    let mut storage: Option<Result<Mounted, u32>> = None;
+    static mut WORK: Work = Work::new();
+    // SAFETY: main() runs once and nobody else uses it.
+    let work = unsafe { &mut *(&raw mut WORK) };
+    let mut player: Option<Player> = None;
     wheel::start();
     loop {
         let old = state;
+        state.plug(headphones);
         if let Some(raw) = wheel::poll() {
             queue.push(raw);
         }
@@ -155,6 +144,45 @@ extern "C" fn main() -> ! {
             state.battery = pmu::battery().ok();
         }
 
+        if let (Some(song), Some(Ok(memory)), false) = (&mut player, &mut storage, state.paused) {
+            match song.work(work, memory) {
+                Ok(true) => state.seconds = song.seconds(),
+                Ok(false) => {
+                    player = None;
+                    state.song_over();
+                }
+                Err(code) => {
+                    player = None;
+                    state.playing = None;
+                    state.play_error = Some(code);
+                }
+            }
+        }
+        if old.starts != state.starts {
+            player = None; // silence before opening the next one
+            if let (Some(index), Some(Ok(memory))) = (state.playing, &mut storage) {
+                let file = memory.open_song(index);
+                match file.and_then(|file| Player::new(file, state.volume, work, memory)) {
+                    Ok(song) => player = Some(song),
+                    Err(code) => {
+                        state.playing = None;
+                        state.play_error = Some(code);
+                    }
+                }
+            }
+        }
+        if state.playing.is_none() {
+            player = None;
+        }
+        if let Some(song) = &mut player {
+            if old.paused != state.paused {
+                song.pause(state.paused);
+            }
+            if old.volume != state.volume {
+                song.set_volume(state.volume);
+            }
+        }
+
         if state.should_sleep(since(last_touch)) {
             state.awake = false;
         }
@@ -173,6 +201,9 @@ extern "C" fn main() -> ! {
         if matches!(stale(&mut state), Some((true, _))) {
             load_rows(&mut state, &mut rows, &mut storage);
             draw(ui::SCREEN, &state, &rows, &mut queue);
+        }
+        if old.beeps != state.beeps {
+            audio::beep(&[(880, 80), (660, 120)]);
         }
         // The picture is big: draw it once the wheel stops.
         if old.page != state.page {
@@ -197,6 +228,7 @@ extern "C" fn main() -> ! {
                 wheel::start();
             }
             held = hold;
+            headphones = audio::headphones();
         }
     }
 }

@@ -208,12 +208,23 @@ impl<'a, N: Nand> Reader<'a, N> {
             return Err(Error::OutOfRange);
         }
         let mut at = at as usize;
-        for byte in out {
+        let mut out = out;
+        while !out.is_empty() {
             self.load((at / PAGE) as u32)?;
-            *byte = self.page.0[at % PAGE];
-            at += 1;
+            let count = out.len().min(PAGE - at % PAGE);
+            let (now, later) = out.split_at_mut(count);
+            now.copy_from_slice(&self.page.0[at % PAGE..][..count]);
+            at += count;
+            out = later;
         }
         Ok(())
+    }
+
+    /// Like bytes(), but stops at the end of the file. Returns how many there were.
+    pub fn read(&mut self, at: u32, out: &mut [u8]) -> Result<usize> {
+        let count = out.len().min(self.file.size.saturating_sub(at) as usize);
+        self.bytes(at, &mut out[..count])?;
+        Ok(count)
     }
 
     pub fn u32(&mut self, at: u32) -> Result<u32> {

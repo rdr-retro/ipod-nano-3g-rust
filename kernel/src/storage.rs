@@ -6,7 +6,7 @@ use crate::nand::{self, Chips};
 use crate::songs::{Song, Songs};
 
 /// Memory reserved in linker.ld.
-const RESERVED: usize = 0xF000;
+const RESERVED: usize = 0x12000;
 const _: () = assert!(size_of::<Storage>() <= RESERVED);
 
 #[repr(C)]
@@ -68,6 +68,29 @@ impl Mounted {
         }
         let Some(file) = &mut self.database else { return Err(0) };
         songs.list(&mut Reader::new(ftl, fat, file, page), skip, out).map_err(code)
+    }
+}
+
+impl Mounted {
+    /// Opens the sound file of a song, by its place in the list.
+    pub fn open_song(&mut self, index: usize) -> Result<File, Code> {
+        let Storage { ftl, page, songs } = &mut *self.storage;
+        let fat = &self.fat;
+        let database = self.database.as_mut().ok_or(4u32)?;
+        let path = songs.path(&mut Reader::new(ftl, fat, database, page), index).map_err(code)?;
+        let mut folders: [&[u8]; 6] = [b""; 6];
+        let mut count = 0;
+        for name in path.get().split(|&c| c == b':').filter(|name| !name.is_empty()) {
+            *folders.get_mut(count).ok_or(4u32)? = name;
+            count += 1;
+        }
+        Ok(File::new(&fat.find(ftl, &folders[..count], page).map_err(code)?))
+    }
+
+    /// Reads from a file. Returns how many bytes there were.
+    pub fn read(&mut self, file: &mut File, at: u32, out: &mut [u8]) -> Result<usize, Code> {
+        let Storage { ftl, page, .. } = &mut *self.storage;
+        Reader::new(ftl, &self.fat, file, page).read(at, out).map_err(code)
     }
 }
 
