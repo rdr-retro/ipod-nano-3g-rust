@@ -2,14 +2,14 @@
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
 - Phase 2: click wheel, five buttons and hold switch. Working on hardware (commit `4cb0a12`).
-- Phase 3: tiny operating system, about 100 KB, loaded into RAM, or installed (not tried on hardware yet).
+- Phase 3: tiny operating system, about 100 KB, loaded into RAM, or installed in the boot chip. Both work on hardware.
   - Top bar with a battery icon. Its accuracy is not checked yet.
   - Main menu split in two: list on the left, picture on the right.
   - Settings: brightness, light timeout, wheel speed, about. They are lost on restart.
   - Files: browses the internal memory. Working on hardware.
   - USB disk that can be written from the computer. Working on hardware.
   - Turns off: from the menu, holding PLAY, or alone. Working on hardware.
-  - Update: installs `Sistema.n3g`, copied to the disk, in the boot chip. Not tried yet.
+  - Update: installs `Sistema.n3g`, copied to the disk, in the boot chip. Working on hardware.
   - Music: every MP3 on the disk, sorted by title (2000 at most), without iTunes. Plays them
     through the headphones, with volume, pause, next and previous. Working on hardware.
     Other formats (AAC, ALAC, WAV) do not play yet. This model has no speaker:
