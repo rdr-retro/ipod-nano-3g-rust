@@ -2,12 +2,13 @@ ENTRY(_start)
 
 /* Memory map
    0x08000000  system: code, constants and variables, cached
-   0x09E00000  top of the stack, then the sound buffer (128 KB, not cached)
+   0x09E00000  top of the stack, then the sound buffers (not cached)
    0x09FFC000  page table
    0x22000000  what is loaded: boot.s and the system, which it moves away
+   0x22000000  after that, the jumps for exceptions
    0x22006000  tables of the internal memory (storage.rs), 72 KB
    0x2201A000  screen image, 320 * 240 * 2 bytes
-   0x2203F800  list of sound blocks, 1 KB
+   0x2203F800  list of sound blocks, 2 KB
    The internal memory is not cached: the NAND and DMA controllers use it. */
 SECTIONS
 {

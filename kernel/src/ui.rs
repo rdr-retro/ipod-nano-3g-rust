@@ -240,11 +240,20 @@ pub struct State {
     pub paused: bool,
     /// Seconds played.
     pub seconds: u32,
+    /// Times that the sound was late, since the start.
+    pub late: u32,
+    /// Part of the time spent decoding, in percent.
+    pub load: u32,
+    /// Longest time without attending to the sound, in milliseconds.
+    pub gap: u32,
+    /// Pieces of the song that could not be decoded.
+    pub damaged: u32,
+    pub fast: bool,
+    /// Answers of the sound controller that made no sense.
+    pub doubts: u32,
     /// Why it could not play.
     pub play_error: Option<u32>,
     pub volume: i32,
-    /// Times that the buzzer has been asked to sound.
-    pub beeps: u8,
     /// Bytes taken by the whole system.
     size: u32,
     buttons: Buttons,
@@ -271,9 +280,14 @@ impl State {
             starts: 0,
             paused: false,
             seconds: 0,
+            late: 0,
+            load: 0,
+            gap: 0,
+            damaged: 0,
+            fast: false,
+            doubts: 0,
             play_error: None,
             volume: 12, // soft
-            beeps: 0,
             size,
             buttons: Buttons(0),
             finger: None,
@@ -348,16 +362,11 @@ impl State {
         self.headphones = headphones;
     }
 
-    /// Starts the selected song, or beeps if nobody could hear it.
+    /// Starts the selected song.
     fn play(&mut self) {
-        if self.headphones {
-            self.playing = Some(self.songs.selected);
-            self.starts = self.starts.wrapping_add(1);
-            self.play_error = None;
-        } else {
-            self.playing = None;
-            self.beeps = self.beeps.wrapping_add(1);
-        }
+        self.playing = Some(self.songs.selected);
+        self.starts = self.starts.wrapping_add(1);
+        self.play_error = None;
         self.paused = false;
         self.seconds = 0;
     }
@@ -496,12 +505,14 @@ const BATTERY_LINE: i32 = 1;
 /// In the page of a song: time and progress, then the state below.
 const TIME: Rect = rect(0, 145, 320, 38);
 const HINT: Rect = rect(0, 195, 320, font::HEIGHT);
+/// How the sound is doing, to find faults.
+const HEALTH: Rect = rect(0, 220, 320, font::HEIGHT);
 const HEADPHONES: Rect = rect(264, 4, 15, 12);
 
 /// What has to be redrawn at once to go from `old` to `new`. In the lists,
 /// PICTURE has to be redrawn as well when the selection changes.
-pub fn changes(old: &State, new: &State) -> [Option<Rect>; 7] {
-    let mut out = [None; 7];
+pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
+    let mut out = [None; 8];
     if old.page != new.page {
         out[0] = Some(SCREEN);
         return out;
@@ -524,7 +535,7 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 7] {
         out[0] = Some(SLIDER);
     }
     if old.battery != new.battery {
-        out[2] = Some(BATTERY);
+        out[7] = Some(BATTERY);
         if new.page == Page::About {
             out[3] = Some(line(BATTERY_LINE));
         }
@@ -542,6 +553,10 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 7] {
         let hint = |s: &State| (s.headphones, s.playing, s.paused, s.volume, s.play_error);
         if hint(old) != hint(new) {
             out[6] = Some(HINT);
+        }
+        let health = |s: &State| (s.late, s.load, s.gap, s.damaged, s.doubts);
+        if health(old) != health(new) {
+            out[2] = Some(HEALTH);
         }
     }
     out
@@ -678,15 +693,27 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
     if let Some(error) = s.play_error {
         hint.push(b"No puedo reproducirla: error ");
         hint.number(error);
-    } else if !s.headphones {
-        hint.push(b"Conecta unos auriculares");
     } else if active && s.paused {
         hint.push(b"En pausa");
     } else {
-        hint.push(b"Volumen ");
+        hint.push(if s.headphones { b"Volumen " } else { b"Zumbador, volumen " });
         hint.number(s.volume as u32);
     }
     c.centred(hint.bytes(), HINT.y, GREY);
+
+    let mut health = Text::new();
+    for (label, value) in [
+        (&b"A"[..], s.late),
+        (b" B", s.load),
+        (b" C", s.gap),
+        (b" D", s.damaged),
+        (b" E", s.fast as u32),
+        (b" F", s.doubts),
+    ] {
+        health.push(label);
+        health.number(value);
+    }
+    c.centred(health.bytes(), HEALTH.y, GREY);
 }
 
 fn files(list: &List, rows: &Rows, c: &mut Canvas) {

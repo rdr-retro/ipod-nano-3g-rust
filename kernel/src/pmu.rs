@@ -12,9 +12,21 @@ const IICSTA2: u32 = IIC + 0x20;
 const PMU: u8 = 0xE6;
 const PMU_LEDCTL: u8 = 0x20;
 
+/// Answers take microseconds. Waiting longer would leave the music without
+/// sound to play.
+fn iic_wait(cond: impl Fn() -> bool) -> Result {
+    let start = now_us();
+    while !cond() {
+        if now_us().wrapping_sub(start) > 2000 {
+            return Err(Timeout);
+        }
+    }
+    Ok(())
+}
+
 /// Every I2C register write has to wait for the previous one to settle.
 fn iic_ready() -> Result {
-    wait(|| rd(IIC + 0x10) == 0)
+    iic_wait(|| rd(IIC + 0x10) == 0)
 }
 fn iic_wr(reg: u32, val: u32) -> Result {
     iic_ready()?;
@@ -24,7 +36,7 @@ fn iic_wr(reg: u32, val: u32) -> Result {
 fn iic_wait_io() -> Result {
     const DONE: u32 = 1 << 8 | 1 << 13;
     iic_ready()?;
-    wait(|| rd(IICSTAT) & 1 << 5 == 0 || rd(IICSTA2) & DONE != 0)?;
+    iic_wait(|| rd(IICSTAT) & 1 << 5 == 0 || rd(IICSTA2) & DONE != 0)?;
     wr(IICSTA2, rd(IICSTA2) | DONE);
     Ok(())
 }

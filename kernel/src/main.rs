@@ -7,6 +7,7 @@
 
 mod audio;
 mod battery;
+mod buzzer;
 mod canvas;
 mod fat;
 mod font;
@@ -110,9 +111,13 @@ extern "C" fn main() -> ! {
     let mut queue = Queue::new();
     let mut held = false;
     let mut headphones = audio::headphones();
+    let mut last_plugged = headphones;
     let mut picture_pending = false;
     let (mut last_packet, mut last_hold, mut last_battery) = (now_us(), now_us(), now_us());
     let mut last_touch = now_us();
+    let (mut measured, mut busy) = (now_us(), 0);
+    let (mut last_work, mut gap, mut damaged, mut doubts) = (None, 0, 0, 0);
+    state.fast = hw::fast();
     let since = |start: u32| now_us().wrapping_sub(start);
     let mut storage: Option<Result<Mounted, u32>> = None;
     static mut WORK: Work = Work::new();
@@ -145,7 +150,18 @@ extern "C" fn main() -> ! {
         }
 
         if let (Some(song), Some(Ok(memory)), false) = (&mut player, &mut storage, state.paused) {
-            match song.work(work, memory) {
+            let late = song.late();
+            let begin = now_us();
+            if let Some(last) = last_work {
+                gap = begin.wrapping_sub(last).max(gap);
+            }
+            let result = song.work(work, memory);
+            busy += since(begin);
+            last_work = Some(now_us());
+            damaged = song.damaged;
+            doubts = song.doubts();
+            state.late += song.late() - late;
+            match result {
                 Ok(true) => state.seconds = song.seconds(),
                 Ok(false) => {
                     player = None;
@@ -160,9 +176,11 @@ extern "C" fn main() -> ! {
         }
         if old.starts != state.starts {
             player = None; // silence before opening the next one
+            last_work = None;
+            (state.gap, gap) = (0, 0);
             if let (Some(index), Some(Ok(memory))) = (state.playing, &mut storage) {
                 let file = memory.open_song(index);
-                match file.and_then(|file| Player::new(file, state.volume, work, memory)) {
+                match file.and_then(|file| Player::new(file, state.headphones, state.volume, work, memory)) {
                     Ok(song) => player = Some(song),
                     Err(code) => {
                         state.playing = None;
@@ -177,10 +195,25 @@ extern "C" fn main() -> ! {
         if let Some(song) = &mut player {
             if old.paused != state.paused {
                 song.pause(state.paused);
+                last_work = None;
+            }
+            if old.headphones != state.headphones {
+                song.plug(state.headphones, work);
             }
             if old.volume != state.volume {
                 song.set_volume(state.volume);
             }
+        }
+
+        let elapsed = since(measured);
+        if elapsed > 2_000_000 {
+            state.load = busy / (elapsed / 100);
+            (measured, busy) = (now_us(), 0);
+            // The longest one of the song, and apart from the rest: it draws.
+            state.gap = state.gap.max(gap / 1000);
+            state.damaged = damaged;
+            state.doubts = doubts;
+            gap = 0;
         }
 
         if state.should_sleep(since(last_touch)) {
@@ -201,9 +234,6 @@ extern "C" fn main() -> ! {
         if matches!(stale(&mut state), Some((true, _))) {
             load_rows(&mut state, &mut rows, &mut storage);
             draw(ui::SCREEN, &state, &rows, &mut queue);
-        }
-        if old.beeps != state.beeps {
-            audio::beep(&[(880, 80), (660, 120)]);
         }
         // The picture is big: draw it once the wheel stops.
         if old.page != state.page {
@@ -228,7 +258,12 @@ extern "C" fn main() -> ! {
                 wheel::start();
             }
             held = hold;
-            headphones = audio::headphones();
+            // Twice the same, so that a bad contact does not stop the music.
+            let plugged = audio::headphones();
+            if plugged == last_plugged {
+                headphones = plugged;
+            }
+            last_plugged = plugged;
         }
     }
 }

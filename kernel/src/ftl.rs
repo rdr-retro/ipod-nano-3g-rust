@@ -108,7 +108,10 @@ impl<N: Nand> Ftl<N> {
 
     /// Reads a physical page and returns its type.
     fn physical(&mut self, bank: u32, page: u32, data: &mut Page) -> Result<u32> {
-        self.nand.read(bank, page, data, &mut self.spare)?;
+        // Like Apple's system, try again before giving up.
+        if self.nand.read(bank, page, data, &mut self.spare).is_err() {
+            self.nand.read(bank, page, data, &mut self.spare)?;
+        }
         Ok(self.spare[2] >> 8 & 0xFF)
     }
 

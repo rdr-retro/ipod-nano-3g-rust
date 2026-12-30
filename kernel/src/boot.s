@@ -16,7 +16,38 @@ _start:
     mcr p15, 0, r0, c7, c10, 4      @ drain the write buffer
     mcr p15, 0, r0, c7, c5, 0       @ invalidate the instruction cache
 
-    ldr r0, =0x3c500000             @ memory clock on
+    @ Processor from 108 to 216 MHz, buses from 54 and 27 to 108 and 54: what
+    @ Rockbox uses, and what the memory setup below is meant for. PLL 2 is
+    @ started apart, 12 MHz * 36 / 2, and then everything changes to it.
+    ldr r0, =0x3c500000
+    ldr r1, =0x01002401
+    str r1, [r0, #0x28]
+    ldr r1, =32400                  @ time to settle
+    str r1, [r0, #0x38]
+    ldr r1, [r0, #0x44]
+    bic r1, r1, #0x140              @ from the crystal
+    orr r1, r1, #0x4                @ start
+    str r1, [r0, #0x44]
+    mov r2, #0x100000
+6:  ldr r1, [r0, #0x40]
+    tst r1, #0x4
+    bne 7f
+    subs r2, r2, #1
+    bne 6b
+    b 8f                            @ no luck: stay at 108 MHz
+7:  ldr r1, [r0, #0x44]
+    orr r1, r1, #0x40000            @ its output on
+    str r1, [r0, #0x44]
+    mov r2, #0x1000
+9:  subs r2, r2, #1
+    bne 9b
+    ldr r1, [r0]
+    mov r1, r1, lsr #16
+    mov r1, r1, lsl #16
+    orr r1, r1, #0x3000             @ system clock from PLL 2
+    str r1, [r0]
+8:
+    @ memory clock on
     ldr r1, [r0]
     bic r1, r1, #0x80000000
     str r1, [r0]

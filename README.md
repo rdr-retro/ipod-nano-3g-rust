@@ -9,7 +9,8 @@
   - Files: browses the internal memory, read only. Working on hardware.
   - Music: the songs in the iPod's database, sorted by title (1000 at most). Plays MP3
     through the headphones, with volume, pause, next and previous. Working on hardware.
-    Other formats (AAC, ALAC, WAV) do not play yet. This model has no speaker, only a buzzer.
+    Other formats (AAC, ALAC, WAV) do not play yet. This model has no speaker:
+    without headphones, the music goes to the buzzer as an experiment (not checked yet).
 
 ## Hardware Identification
 
@@ -92,7 +93,8 @@ ipod-nano-3g-rust/
 │       ├── fat.rs     # FAT32, read only (also builds on a PC)
 │       ├── songs.rs   # Song list from iTunesDB, read only (also builds on a PC)
 │       ├── storage.rs # The four above together
-│       ├── audio.rs   # Headphones (I2S, DMA, WM1870 codec) and buzzer
+│       ├── audio.rs   # Headphones: I2S, DMA and WM1870 codec
+│       ├── buzzer.rs  # Music through the buzzer, with a fast interrupt
 │       ├── mp3.rs     # Binding to libmad
 │       └── player.rs  # Plays a file
 ├── tools/font.py      # Packs a BDF font into font.rs
@@ -111,8 +113,8 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 - GPIO ports are `0x20` bytes apart.
 - The panel needs time after power-up and a software reset (`0x01`). Without them it once
   stayed white. Toggling Hold initialises it again.
-- The bootrom leaves PCLK at 27 MHz. We raise it to 54 MHz, the speed Rockbox uses with
-  the same click wheel settings.
+- The bootrom leaves the processor at 108 MHz. `boot.s` changes it to 216 MHz (HCLK 108,
+  PCLK 54), as Rockbox does; the memory and click wheel settings are meant for that.
 - The wheel is polled while drawing too, and asked for its buttons when quiet. Before
   that, `<<` was missed.
 - On the test unit pressing `>>` reports SELECT, never its own bit (seen in a recording of
@@ -121,8 +123,14 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
   touching the right side therefore counts as `>>`.
 - The image is loaded in the internal memory (IRAM) and moves to the 32 MB of external
   memory (SDRAM), which is cached. The memory map is in `linker.ld`. IRAM is not cached: the
-  NAND and DMA controllers write there. Sound goes through a buffer of 128 KB seen without
-  cache.
+  NAND and DMA controllers write there. Sound goes through a buffer of 512 KB, 3 seconds,
+  seen without cache.
+- The position of the DMA controller cannot be trusted while it changes of block. Believing
+  it made the music go back or lose seconds, more often the more it was asked. `audio.rs`
+  compares each answer with the clock and ignores those that do not agree.
+- The grey line at the bottom of the page of a song is for finding faults: A = times without
+  sound to play, B = % of the time decoding, C = longest pause in milliseconds, D = pieces
+  that could not be decoded, E = 1 at 216 MHz, F = answers of the DMA controller ignored.
 - Internal memory: only the 4 GB unit with four Hynix `A514D3AD` chips is supported; any
   other one gives an error. There are no program or erase commands in the code. If the disk
   was not closed cleanly (usual after a forced reset), the tables are rebuilt in memory only.

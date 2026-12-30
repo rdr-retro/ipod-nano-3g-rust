@@ -11,6 +11,8 @@ pub fn start() {
     const CACHED: u32 = PLAIN | 0xC;
     for i in 0..4096u32 {
         let entry = match i {
+            // Exceptions jump to address 0: the start of the internal memory.
+            0 => 0x2200_0000 | PLAIN,
             0x080..0x0A0 => i << 20 | CACHED,
             0x180..0x1A0 => ((i << 20) - UNCACHED) | PLAIN,
             _ => i << 20 | PLAIN,
@@ -27,6 +29,7 @@ pub fn start() {
             "mcr p15, 0, {domain}, c3, c0, 0",
             "mrc p15, 0, {t}, c1, c0, 0",
             "bic {t}, {t}, #0x2",    // no alignment faults, as until now
+            "bic {t}, {t}, #0x2000", // exceptions at address 0
             "orr {t}, {t}, #0x1000", // instruction cache
             "orr {t}, {t}, #0x5",    // data cache and MMU
             "mcr p15, 0, {t}, c1, c0, 0",
