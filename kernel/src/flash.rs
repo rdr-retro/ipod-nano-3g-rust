@@ -53,6 +53,7 @@ unsafe extern "C" {
     fn ftl_read(page: u32, count: u32, to: *mut c_void) -> i32;
     fn ftl_write(page: u32, count: u32, from: *const c_void) -> i32;
     fn ftl_sync() -> i32;
+    fn ftl_num_sectors() -> u32;
 }
 
 /// The last pages read: tables and folders are read again and again. Each
@@ -100,6 +101,12 @@ impl Chips {
             check(unsafe { ftl_write(at, (rest.len() / PAGE) as u32, buffer.as_ptr().cast()) })?;
         }
         Ok(())
+    }
+
+    /// How many there are.
+    #[cfg(feature = "format")]
+    pub fn pages(&self) -> u32 {
+        unsafe { ftl_num_sectors() }
     }
 
     /// Leaves the tables as after turning off properly.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the Rust kernel and wrap it in a DFU image for wInd3x.
+# FORMAT=1 makes the one that erases everything: only to be loaded through USB.
 # WRITE=1 ./build.sh lets it write to the internal memory; otherwise it cannot.
 set -euo pipefail
 
@@ -29,7 +30,7 @@ fi
 rm -f target/libwhimory.a
 "$BIN-ar" rcs target/libwhimory.a target/nand.o target/ftl.o
 
-RUSTC_BOOTSTRAP=1 cargo build --release ${WRITE:+--features write}
+RUSTC_BOOTSTRAP=1 cargo build --release ${WRITE:+--features write} ${FORMAT:+--features format}
 "$BIN-objcopy" -O binary "$ELF" kernel.bin
 
 # The CPU is ARMv5TE: refuse to ship instructions it cannot execute.
@@ -41,5 +42,5 @@ fi
 "$ROOT/research/wInd3x/wInd3x" makedfu kernel.bin hello.dfu -k n3g -e 0
 # The same, to install it from the iPod itself
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
-python3 "$ROOT/tools/pack.py" system kernel.bin "Sistema $VERSION" target/Sistema.n3g
+[ -n "${FORMAT:-}" ] || python3 "$ROOT/tools/pack.py" system kernel.bin "Sistema $VERSION" target/Sistema.n3g
 ls -l kernel.bin hello.dfu

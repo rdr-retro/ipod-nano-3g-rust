@@ -1002,6 +1002,13 @@ fn picture(item: Item, c: &mut Canvas) {
     });
 }
 
+/// Texts of that page: what to do, two while it works, and the end.
+const INSTALL: [&[u8]; 4] = if cfg!(feature = "format") {
+    [b"Pulsa el centro para BORRAR TODO", b"Borrando...", b"Tarda unos minutos. No lo apagues", b"Borrado"]
+} else {
+    [b"Pulsa el centro para instalarla", b"Instalando...", b"No lo apagues ni toques nada", b"Instalada"]
+};
+
 fn update(s: &State, c: &mut Canvas) {
     let mut lines = |above: &[u8], below: &[u8]| {
         c.centred(above, 105, BLACK);
@@ -1014,11 +1021,11 @@ fn update(s: &State, c: &mut Canvas) {
         Update::Found(Found::Ready(name)) => {
             lines(trimmed(name), b"Preparada");
             let text: &[u8] =
-                if s.enough_battery() { b"Pulsa el centro para instalarla" } else { b"Hace falta un 20 % de bater\xEDa" };
+                if s.enough_battery() { INSTALL[0] } else { b"Hace falta un 20 % de bater\xEDa" };
             c.centred(text, HINT.y, BLACK);
         }
-        Update::Working => lines(b"Instalando...", b"No lo apagues ni toques nada"),
-        Update::Done => lines(b"Instalada", b"El iPod se va a reiniciar"),
+        Update::Working => lines(INSTALL[1], INSTALL[2]),
+        Update::Done => lines(INSTALL[3], b"El iPod se va a reiniciar"),
         Update::Failed(code) => {
             let mut text = Text::new();
             text.push(b"Error ");

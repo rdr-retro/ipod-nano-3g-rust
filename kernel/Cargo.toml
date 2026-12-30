@@ -11,6 +11,8 @@ path = "src/main.rs"
 [features]
 # Lets the system erase and program the internal memory.
 write = []
+# "Actualizar" erases everything instead, Apple's system too. Never to be installed.
+format = ["write"]
 
 [profile.release]
 opt-level = "z"

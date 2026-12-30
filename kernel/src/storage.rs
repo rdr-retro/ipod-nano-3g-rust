@@ -91,6 +91,11 @@ impl Mounted {
         true
     }
 
+    #[cfg(feature = "format")]
+    pub fn format(&mut self) -> Result<(), Code> {
+        crate::format::format(&mut self.chips, &mut self.storage.page).map_err(code)
+    }
+
     fn close(&mut self) -> bool {
         self.written = None;
         self.chips.sync().is_ok()

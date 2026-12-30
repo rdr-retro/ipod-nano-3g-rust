@@ -14,6 +14,8 @@ mod disk;
 mod fat;
 mod flash;
 mod font;
+#[cfg(feature = "format")]
+mod format;
 mod hw;
 mod lcd;
 mod mmu;
@@ -337,6 +339,9 @@ extern "C" fn main() -> ! {
                     player = None; // the sound shares memory and time
                     state.playing = None;
                     state.update = match storage.get_or_insert_with(Storage::mount) {
+                        #[cfg(feature = "format")]
+                        Ok(_) => Update::Found(update::Found::Ready(*b"Borrar TODO, Apple incluido\0\0\0\0\0")),
+                        #[cfg(not(feature = "format"))]
                         Ok(memory) => match update::find(memory) {
                             Ok(found) => Update::Found(found),
                             Err(code) => Update::Failed(code),
@@ -355,7 +360,14 @@ extern "C" fn main() -> ! {
                         state.refresh();
                         continue;
                     }
-                    state.update = match update::install() {
+                    #[cfg(feature = "format")]
+                    let result = match &mut storage {
+                        Some(Ok(memory)) => memory.format(),
+                        _ => Err(0),
+                    };
+                    #[cfg(not(feature = "format"))]
+                    let result = update::install();
+                    state.update = match result {
                         Ok(()) => Update::Done,
                         Err(code) => Update::Failed(code),
                     };
