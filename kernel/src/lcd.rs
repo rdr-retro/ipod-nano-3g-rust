@@ -1,7 +1,7 @@
 //! LCD controller and panel.
 
 use crate::hw::*;
-use crate::panel::{self, Step};
+use crate::panel;
 use crate::ui::Rect;
 
 const LCD: u32 = 0x3830_0000;
@@ -41,22 +41,24 @@ fn lcd_read_id() -> Result<[u8; 4]> {
 }
 
 /// Brings the panel up. The error is the number of flashes to report.
-/// Returns the panel ID.
-pub fn init() -> core::result::Result<u32, u32> {
+pub fn init() -> core::result::Result<(), u32> {
     wr(LCD + 0x20, 0x33); // bus phase timing
     // Start from a known state, whatever ran before us: DCS software reset.
     lcd_mode(MODE_CMD).map_err(|_| 2u32)?;
     lcd_cmd(0x01, &[]).map_err(|_| 2u32)?;
     delay_ms(150);
     let id = lcd_read_id().map_err(|_| 2u32)?;
-    let steps = panel::init_for(id).ok_or(3u32)?;
-    for step in steps {
-        match *step {
-            Step::Cmd(cmd, data) => lcd_cmd(cmd, data).map_err(|_| 4u32)?,
-            Step::SleepMs(ms) => delay_ms(ms),
+    let mut steps = panel::init_for(id).ok_or(3u32)?;
+    while let [cmd, n, rest @ ..] = steps {
+        steps = rest;
+        if *cmd == 0 {
+            delay_ms(*n as u32 * 10);
+        } else if let Some((data, rest)) = rest.split_at_checked(*n as usize) {
+            lcd_cmd(*cmd, data).map_err(|_| 4u32)?;
+            steps = rest;
         }
     }
-    Ok(u32::from_be_bytes(id))
+    Ok(())
 }
 
 /// Redraws one rectangle, asking `color` for each pixel (screen coordinates).

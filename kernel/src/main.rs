@@ -1,21 +1,25 @@
-//! Click wheel and button test for the iPod nano 3G (Samsung S5L8702, ARM926EJ-S).
+//! Tiny operating system for the iPod nano 3G (Samsung S5L8702, ARM926EJ-S).
 //!
 //! Runs from IRAM through wInd3x's haxed DFU and never touches NAND or NOR.
 //! Hardware setup follows Rockbox (GPLv2 or later).
 #![no_std]
 #![no_main]
 
+mod battery;
+#[allow(dead_code)] // not used by the desktop yet
 mod font;
 mod hw;
 mod lcd;
 mod panel;
 mod pmu;
 mod ui;
+#[allow(dead_code, unused_imports)] // not used by the desktop yet
 mod wheel;
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use hw::{delay_ms, now_us};
+use battery::Battery;
+use hw::delay_ms;
 
 global_asm!(
     ".section .text.start,\"ax\",%progbits",
@@ -55,16 +59,19 @@ fn blink(n: u32) -> ! {
 }
 
 /// Initialises the panel and draws the whole screen.
-fn show(state: &mut ui::State) {
+fn show(battery: Option<Battery>) {
     pmu::backlight(false);
-    match lcd::init() {
-        Ok(id) => state.panel = id,
-        Err(flashes) => blink(flashes),
+    if let Err(flashes) = lcd::init() {
+        blink(flashes)
     }
-    if lcd::draw(ui::SCREEN, |x, y| ui::pixel(state, x, y), || {}).is_err() {
+    draw(ui::SCREEN, battery);
+    pmu::backlight(true);
+}
+
+fn draw(area: ui::Rect, battery: Option<Battery>) {
+    if lcd::draw(area, |x, y| ui::pixel(battery, x, y), || {}).is_err() {
         blink(5)
     }
-    pmu::backlight(true);
 }
 
 #[unsafe(no_mangle)]
@@ -76,51 +83,28 @@ extern "C" fn main() -> ! {
     pmu::backlight(false);
     delay_ms(300); // let the rails and the panel settle
 
-    let mut state = ui::State::new();
-    show(&mut state);
+    let mut battery = pmu::battery().ok();
+    show(battery);
 
-    let mut queue = wheel::Queue::new();
-    wheel::start();
-    let mut hold_checked = now_us();
-    let mut last_packet = now_us();
+    let mut held = false;
+    let mut ticks = 0u32;
     loop {
-        let old = state;
-        if let Some(raw) = wheel::poll() {
-            queue.push(raw);
-        }
-        // Handle everything that is waiting, then draw only the final state.
-        while let Some(raw) = queue.pop() {
-            last_packet = now_us();
-            state.packet(raw);
-        }
-        if !state.hold && now_us().wrapping_sub(last_packet) > 30_000 {
-            // Quiet wheel: ask, in case a button change was missed.
-            last_packet = now_us();
-            wheel::ask();
-        }
-        if now_us().wrapping_sub(hold_checked) > 100_000 {
-            hold_checked = now_us();
-            if let Ok(hold) = pmu::hold() {
-                if hold != state.hold {
-                    state.set_hold(hold);
-                    if hold {
-                        wheel::stop();
-                    } else {
-                        show(&mut state); // also recovers a panel gone wrong
-                        wheel::start();
-                    }
-                }
+        delay_ms(100);
+        ticks += 1;
+        if ticks == 50 {
+            ticks = 0;
+            let now = pmu::battery().ok();
+            if now != battery {
+                battery = now;
+                draw(ui::BATTERY, battery);
             }
         }
-        for area in ui::changes(&old, &state).into_iter().flatten() {
-            let drawn = lcd::draw(area, |x, y| ui::pixel(&state, x, y), || {
-                if let Some(raw) = wheel::poll() {
-                    queue.push(raw)
-                }
-            });
-            if drawn.is_err() {
-                blink(5)
+        // Releasing Hold initialises the panel again, in case it went wrong.
+        if let Ok(hold) = pmu::hold() {
+            if held && !hold {
+                show(battery);
             }
+            held = hold;
         }
     }
 }

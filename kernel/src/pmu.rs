@@ -1,5 +1,7 @@
-//! PMU (Dialog D1671) on I2C bus 0: supply rails, backlight, hold switch.
+//! PMU (Dialog D1671) on I2C bus 0: supply rails, backlight, hold switch,
+//! battery.
 
+use crate::battery::{self, Battery};
 use crate::hw::*;
 
 const IIC: u32 = 0x3C60_0000;
@@ -100,4 +102,36 @@ pub fn backlight(on: bool) {
 /// Hold switch: bit 0 of STATUSB is 0 while locked.
 pub fn hold() -> Result<bool> {
     Ok(pmu_read(0x05)? & 1 == 0)
+}
+
+/// Battery voltage in millivolts (conversion measured by Rockbox).
+fn battery_mv() -> Result<u32> {
+    const ADCCTL: u8 = 0x30;
+    const START: u8 = 0x08;
+    let mut sum = 0;
+    for _ in 0..4 {
+        pmu_write(ADCCTL, 0x24 | START)?; // 0x24 = battery input
+        for _ in 0..20 {
+            delay_us(50);
+            if pmu_read(ADCCTL)? & START == 0 {
+                break;
+            }
+        }
+        sum += (pmu_read(0x32)? as u32) << 2 | pmu_read(0x31)? as u32 & 3;
+    }
+    pmu_write(ADCCTL, 0x20)?; // idle
+    Ok(2500 + sum / 4 * 2000 / 1023)
+}
+
+/// USB power present, charger enabled, not suspended and not finished.
+fn charging() -> Result<bool> {
+    Ok(pmu_read(0x04)? & 0x08 != 0
+        && pmu_read(0x21)? & 0x7E != 0
+        && pmu_read(0x08)? & 0x04 == 0
+        && pmu_read(0x05)? & 0x06 == 0)
+}
+
+pub fn battery() -> Result<Battery> {
+    let charging = charging()?;
+    Ok(Battery { percent: battery::percent(battery_mv()?, charging), charging })
 }

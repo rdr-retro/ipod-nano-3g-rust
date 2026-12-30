@@ -1,7 +1,9 @@
 # iPod Nano 3G (MB245/A1236) Bare-Metal Rust Firmware
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
-- Phase 2: click wheel, five buttons and hold switch. Working on hardware.
+- Phase 2: click wheel, five buttons and hold switch. Working on hardware (commit `4cb0a12`).
+- Phase 3: tiny operating system, about 5.5 KB. So far a top bar with a battery icon, which
+  shows on hardware. The accuracy of the level and the charging bolt are not checked yet.
 
 ## Hardware Identification
 
@@ -71,9 +73,10 @@ ipod-nano-3g-rust/
 │       ├── pmu.rs   # I2C and PMU: supply rails, backlight, hold switch
 │       ├── lcd.rs   # LCD controller, partial redraws
 │       ├── panel.rs # Init sequences for the five known LCD panels
-│       ├── wheel.rs # Click wheel driver and packet decoding
-│       ├── ui.rs    # Test screen (no hardware access, also builds on a PC)
-│       └── font.rs  # 5x7 font: capitals and digits
+│       ├── battery.rs # Battery voltage to charge level
+│       ├── wheel.rs # Click wheel driver and packet decoding (not used by the desktop yet)
+│       ├── ui.rs    # Desktop drawing (no hardware access, also builds on a PC)
+│       └── font.rs  # 5x7 font: capitals and digits (not used by the desktop yet)
 ├── backup/          # Apple's original firmware 1.1.3 (not in git)
 └── research/        # Third-party sources (not in git; setup.sh fetches wInd3x)
     ├── wInd3x/      # wInd3x exploit tool source
@@ -99,8 +102,10 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
   the raw packets; the reason is unknown). `RightFix` in `wheel.rs` tells them apart by the
   finger position: 0 = MENU, 24 = `>>`, 48 = PLAY, 72 = `<<`. Pressing the centre while
   touching the right side therefore counts as `>>`.
-- The bottom lines of the screen show the last wheel packet, the panel ID and every
-  distinct kind of packet seen.
+- There is no framebuffer (it would take 150 KB): `ui::pixel` computes each pixel while
+  drawing, and only the areas that change are redrawn.
+- The battery is read every 5 seconds: green, red at 20% or less, a bolt while charging,
+  empty if it cannot be read.
 
 If something fails, the backlight flashes in groups: 2 = LCD not answering, 3 = unknown
 panel, 4 = panel init failed, 5 = drawing failed, 6 = Rust panic.
@@ -136,7 +141,7 @@ Looks for `05ac:1262` (disk mode) or `05ac:1223` (DFU mode).
 
 3. The screen should display:
    ```
-   a drawing of the wheel, a number and its bar
+   a top bar with the battery icon on the right
    ```
 
 4. To go back to the original firmware, hold Menu+Select until it restarts and let go at the
