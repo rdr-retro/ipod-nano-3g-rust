@@ -61,7 +61,7 @@ fn show(state: &mut ui::State) {
         Ok(id) => state.panel = id,
         Err(flashes) => blink(flashes),
     }
-    if lcd::draw(ui::SCREEN, |x, y| ui::pixel(state, x, y)).is_err() {
+    if lcd::draw(ui::SCREEN, |x, y| ui::pixel(state, x, y), || {}).is_err() {
         blink(5)
     }
     pmu::backlight(true);
@@ -79,12 +79,24 @@ extern "C" fn main() -> ! {
     let mut state = ui::State::new();
     show(&mut state);
 
+    let mut queue = wheel::Queue::new();
     wheel::start();
     let mut hold_checked = now_us();
+    let mut last_packet = now_us();
     loop {
         let old = state;
-        if let Some(packet) = wheel::poll() {
-            state.packet(packet);
+        if let Some(raw) = wheel::poll() {
+            queue.push(raw);
+        }
+        // Handle everything that is waiting, then draw only the final state.
+        while let Some(raw) = queue.pop() {
+            last_packet = now_us();
+            state.packet(raw);
+        }
+        if !state.hold && now_us().wrapping_sub(last_packet) > 30_000 {
+            // Quiet wheel: ask, in case a button change was missed.
+            last_packet = now_us();
+            wheel::ask();
         }
         if now_us().wrapping_sub(hold_checked) > 100_000 {
             hold_checked = now_us();
@@ -101,7 +113,12 @@ extern "C" fn main() -> ! {
             }
         }
         for area in ui::changes(&old, &state).into_iter().flatten() {
-            if lcd::draw(area, |x, y| ui::pixel(&state, x, y)).is_err() {
+            let drawn = lcd::draw(area, |x, y| ui::pixel(&state, x, y), || {
+                if let Some(raw) = wheel::poll() {
+                    queue.push(raw)
+                }
+            });
+            if drawn.is_err() {
                 blink(5)
             }
         }

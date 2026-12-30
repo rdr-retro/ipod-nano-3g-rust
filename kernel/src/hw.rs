@@ -30,6 +30,12 @@ pub const PWRCON1: u32 = CLK + 0x4C;
 const TIMER_E: u32 = 0x3C70_00A0;
 
 pub fn clocks_init() {
+    // The bootrom leaves CPU/HCLK/PCLK at 108/54/27 MHz. The click wheel settings
+    // are meant for PCLK = 54 MHz, so divide PCLK by 2 instead of 4.
+    let divisors = 1 << 22 | 1 << 14; // HCLK / 2, PCLK / 2, HCLK:PCLK = 1
+    wr(CLK + 0x04, divisors);
+    let _ = wait(|| rd(CLK + 0x04) >> 8 == divisors >> 8);
+
     // ECLK = 12 MHz crystal: used by the timer and by I2C.
     wr(CLK + 0x44, rd(CLK + 0x44) & !(1 << 8));
     wr(CLK + 0x10, rd(CLK + 0x10) & 0x0000_FFFF);

@@ -60,7 +60,8 @@ pub fn init() -> core::result::Result<u32, u32> {
 }
 
 /// Redraws one rectangle, asking `color` for each pixel (screen coordinates).
-pub fn draw(r: Rect, color: impl Fn(i32, i32) -> u16) -> Result {
+/// `idle` runs once per row, so that input is not missed meanwhile.
+pub fn draw(r: Rect, color: impl Fn(i32, i32) -> u16, mut idle: impl FnMut()) -> Result {
     let (x1, y1) = (r.x + r.w - 1, r.y + r.h - 1);
     let span = |a: i32, b: i32| [(a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8];
     lcd_mode(MODE_CMD)?;
@@ -69,6 +70,7 @@ pub fn draw(r: Rect, color: impl Fn(i32, i32) -> u16) -> Result {
     lcd_cmd(0x2C, &[])?;
     lcd_mode(MODE_RGB565)?;
     for y in r.y..=y1 {
+        idle();
         for x in r.x..=x1 {
             lcd_wr(LCD_WDATA, color(x, y) as u32)?;
         }

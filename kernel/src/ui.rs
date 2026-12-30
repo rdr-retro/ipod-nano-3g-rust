@@ -2,7 +2,7 @@
 //! so it can also be compiled and checked on a PC.
 
 use crate::font;
-use crate::wheel::{self, Buttons, Event};
+use crate::wheel::{self, Buttons, Event, RightFix};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect {
@@ -34,6 +34,7 @@ pub struct State {
     pub seen: [u32; SEEN_MAX],
     pub panel: u32,
     residue: i32,
+    right_fix: RightFix,
 }
 
 impl State {
@@ -48,6 +49,7 @@ impl State {
             seen: [0; SEEN_MAX],
             panel: 0,
             residue: 0,
+            right_fix: RightFix::new(),
         }
     }
 
@@ -55,7 +57,12 @@ impl State {
         self.raw = raw;
         self.packets = (self.packets + 1) & 0xFFFF;
         self.remember(raw);
-        let Some(Event { buttons, finger }) = wheel::decode(raw) else { return };
+        let (buttons, finger) = match wheel::decode(raw) {
+            Some(Event::Change(buttons, finger)) => (buttons, finger),
+            Some(Event::Answer(buttons)) => (buttons, self.finger),
+            None => return,
+        };
+        let buttons = self.right_fix.apply(raw, buttons);
 
         if let (Some(old), Some(new)) = (self.finger, finger) {
             self.residue += wheel::delta(old, new);
@@ -98,6 +105,7 @@ impl State {
         self.buttons = Buttons(0);
         self.finger = None;
         self.residue = 0;
+        self.right_fix = RightFix::new();
     }
 }
 

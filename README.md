@@ -1,9 +1,7 @@
 # iPod Nano 3G (MB245/A1236) Bare-Metal Rust Firmware
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
-- Phase 2: click wheel and buttons. Finger position works on hardware. On the test unit
-  `<<` and `>>` never set their bits in the wheel's packets; cause not confirmed, possibly
-  worn contacts.
+- Phase 2: click wheel, five buttons and hold switch. Working on hardware.
 
 ## Hardware Identification
 
@@ -93,6 +91,14 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 
 - The panel needs time after power-up and a software reset (`0x01`). Without them it once
   stayed white. Toggling Hold initialises it again.
+- The bootrom leaves PCLK at 27 MHz. We raise it to 54 MHz, the speed Rockbox uses with
+  the same click wheel settings.
+- The wheel is polled while drawing too, and asked for its buttons when quiet. Before
+  that, `<<` was missed.
+- On the test unit pressing `>>` reports SELECT, never its own bit (seen in a recording of
+  the raw packets; the reason is unknown). `RightFix` in `wheel.rs` tells them apart by the
+  finger position: 0 = MENU, 24 = `>>`, 48 = PLAY, 72 = `<<`. Pressing the centre while
+  touching the right side therefore counts as `>>`.
 - The bottom lines of the screen show the last wheel packet, the panel ID and every
   distinct kind of packet seen.
 

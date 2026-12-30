@@ -16,26 +16,90 @@ impl Buttons {
     }
 }
 
-pub struct Event {
-    pub buttons: Buttons,
-    /// 0..96, increasing clockwise.
-    pub finger: Option<u8>,
+pub enum Event {
+    /// Sent by the wheel on every change. Finger: 0..96, increasing clockwise.
+    Change(Buttons, Option<u8>),
+    /// Answer to `ask()`. It says nothing about the finger.
+    Answer(Buttons),
 }
 
 const POSITIONS: i32 = 96;
 
 pub fn decode(raw: u32) -> Option<Event> {
     if raw & 0x8000_00FF == 0x8000_001A {
-        // Sent on every change.
-        Some(Event {
-            buttons: Buttons((raw >> 8 & 0x1F) as u8),
-            finger: (raw & 0x4000_0000 != 0).then_some((raw >> 16 & 0x7F) as u8),
-        })
+        let finger = (raw & 0x4000_0000 != 0).then_some((raw >> 16 & 0x7F) as u8);
+        Some(Event::Change(Buttons((raw >> 8 & 0x1F) as u8), finger))
     } else if raw & 0x8000_FFFF == 0x8000_023A {
-        // Answer to the query sent by start().
-        Some(Event { buttons: Buttons((raw >> 16 & 0x1F) as u8), finger: None })
+        Some(Event::Answer(Buttons((raw >> 16 & 0x1F) as u8)))
     } else {
         None
+    }
+}
+
+/// Packets waiting to be handled, oldest first. Drops the newest when full.
+pub struct Queue {
+    items: [u32; 32],
+    len: usize,
+}
+
+impl Queue {
+    pub fn new() -> Self {
+        Queue { items: [0; 32], len: 0 }
+    }
+    pub fn push(&mut self, raw: u32) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = raw;
+            self.len += 1;
+        }
+    }
+    pub fn pop(&mut self) -> Option<u32> {
+        if self.len == 0 {
+            return None;
+        }
+        let first = self.items[0];
+        self.items.copy_within(1..self.len, 0);
+        self.len -= 1;
+        Some(first)
+    }
+}
+
+/// Tells `>>` from the centre button. On the test unit pressing `>>` sets the
+/// SELECT bit, never its own, but with the finger on the right of the wheel.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RightFix {
+    position: u8,
+    pressed: bool,
+    is_right: bool,
+}
+
+impl RightFix {
+    const RIGHT_SIDE: core::ops::RangeInclusive<u8> = 17..=31; // 24 = right
+
+    pub fn new() -> Self {
+        RightFix { position: 0, pressed: false, is_right: false }
+    }
+
+    /// Returns the buttons of `raw`, already decoded as `buttons`, corrected.
+    pub fn apply(&mut self, raw: u32, buttons: Buttons) -> Buttons {
+        let pressed = buttons.has(Buttons::SELECT);
+        let mut touching = false;
+        if raw & 0x8000_00FF == 0x8000_001A {
+            // The position stays after lifting the finger. A new one means that
+            // the wheel was touched, even if the finger flag is already off.
+            let position = (raw >> 16 & 0x7F) as u8;
+            touching = raw & 0x4000_0000 != 0 || position != self.position;
+            self.position = position;
+        }
+        // Decide when the press starts and keep it until the release.
+        if pressed && !self.pressed {
+            self.is_right = touching && Self::RIGHT_SIDE.contains(&self.position);
+        }
+        self.pressed = pressed;
+        if pressed && self.is_right {
+            Buttons(buttons.0 & !Buttons::SELECT | Buttons::RIGHT)
+        } else {
+            buttons
+        }
     }
 }
 
@@ -70,7 +134,12 @@ mod controller {
         wr(WHEEL + 0x10, 1);
         wr(WHEEL, 0x38_0000);
         wr(WHEEL + 0x08, 0x2_0000);
-        wr(WHEELTX, 0x8000_023A); // ask for the current buttons
+        ask();
+    }
+
+    /// Asks for the current buttons. Must not be called while stopped.
+    pub fn ask() {
+        wr(WHEELTX, 0x8000_023A);
         wr(WHEEL + 0x04, rd(WHEEL + 0x04) | 1);
     }
 
