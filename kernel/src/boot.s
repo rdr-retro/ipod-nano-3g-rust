@@ -16,6 +16,29 @@ _start:
     mcr p15, 0, r0, c7, c10, 4      @ drain the write buffer
     mcr p15, 0, r0, c7, c5, 0       @ invalidate the instruction cache
 
+    @ USB leaves us in our place, but from the boot chip it can be another
+    @ one. A small piece of code away from both moves everything.
+    adr r4, _start
+    ldr r5, =0x22000000
+    cmp r4, r5
+    beq 13f
+    ldr r6, =_size
+    add r6, r6, r5                  @ where it ends
+    adr r0, move
+    ldr r1, =0x2203ff80
+    mov r7, r1
+    ldmia r0, {r8-r12}
+    stmia r1, {r8-r12}
+    mov r1, r5
+    bx r7
+move:
+    ldr r2, [r4], #4
+    str r2, [r1], #4
+    cmp r1, r6
+    blo move
+    bx r5
+13:
+
     @ Processor from 108 to 216 MHz, buses from 54 and 27 to 108 and 54: what
     @ Rockbox uses, and what the memory setup below is meant for. PLL 2 is
     @ started apart, 12 MHz * 36 / 2, and then everything changes to it.

@@ -1,9 +1,9 @@
-//! The iPod's internal memory, read only: chip, translation layer and FAT32.
+//! The iPod's internal memory: chips, translation layer and FAT32.
 
 use crate::disk::{self, Pages};
 use crate::fat::{Entry, Fat, File, Reader};
-use crate::ftl::{Error, Ftl, Page};
-use crate::nand::{self, Chips};
+use crate::flash::{self, Chips, Error, Flash, Page};
+use crate::hw::now_us;
 use crate::songs::{Song, Songs};
 
 /// Memory reserved in linker.ld.
@@ -12,18 +12,24 @@ const _: () = assert!(size_of::<Storage>() <= RESERVED);
 
 #[repr(C)]
 pub struct Storage {
-    ftl: Ftl<Chips>,
     page: Page,
-    songs: Songs,
 }
 
 /// What there is after mounting the memory.
 pub struct Mounted {
     storage: &'static mut Storage,
+    chips: Chips,
     fat: Fat,
-    /// The database of songs, once they have been read.
-    database: Option<File>,
+    songs: &'static mut Songs,
+    /// The songs have been looked for.
+    listed: bool,
+    /// When the computer wrote for the last time, if the tables are not up to date.
+    written: Option<u32>,
+    changed: bool,
 }
+
+/// Without writing for this long, the computer has finished. In microseconds.
+const QUIET: u32 = 2_000_000;
 
 /// What to show when it fails.
 pub type Code = u32;
@@ -36,28 +42,58 @@ impl Storage {
         unsafe extern "C" {
             static mut _storage: Storage;
         }
-        nand::init()?;
+        let mut chips = Chips::mount()?;
         // SAFETY: reserved for this, and zeros are a valid value: it is all numbers.
         // Building it elsewhere and moving it would overflow the stack.
         let storage = unsafe {
             (&raw mut _storage).write_bytes(0, 1);
             &mut *(&raw mut _storage)
         };
-        storage.ftl.mount(&mut storage.page).map_err(code)?;
-        let fat = Fat::open(&mut storage.ftl, &mut storage.page).map_err(code)?;
-        Ok(Mounted { storage, fat, database: None })
+        let fat = Fat::open(&mut chips, &mut storage.page).map_err(code)?;
+        static mut SONGS: Songs = Songs::new();
+        // SAFETY: only here, and once.
+        let songs = unsafe { &mut *(&raw mut SONGS) };
+        Ok(Mounted { storage, chips, fat, songs, listed: false, written: None, changed: false })
     }
 }
 
 impl Mounted {
     /// See Fat::find(). `None` if it does not exist.
     pub fn find(&mut self, path: &[&[u8]]) -> Result<Option<Entry>, Code> {
-        let Storage { ftl, page, .. } = &mut *self.storage;
+        let Storage { page, .. } = &mut *self.storage;
+        let ftl = &mut self.chips;
         match self.fat.find(ftl, path, page) {
             Ok(entry) => Ok(Some(entry)),
             Err(Error::NotFound) => Ok(None),
             Err(error) => Err(code(error)),
         }
+    }
+
+    /// The computer is writing: what was read before may have moved.
+    pub fn being_written(&self) -> bool {
+        self.written.is_some()
+    }
+
+    /// Closes what the computer wrote, once it is quiet or right `now`. True
+    /// if there may be other files since the last time.
+    pub fn settle(&mut self, now: bool) -> bool {
+        if self.written.is_some_and(|at| now || now_us().wrapping_sub(at) > QUIET) {
+            self.close();
+        }
+        if !self.changed || self.written.is_some() {
+            return false;
+        }
+        self.changed = false;
+        self.listed = false;
+        if let Ok(fat) = Fat::open(&mut self.chips, &mut self.storage.page) {
+            self.fat = fat;
+        }
+        true
+    }
+
+    fn close(&mut self) -> bool {
+        self.written = None;
+        self.chips.sync().is_ok()
     }
 
     /// Blocks of the disk that the computer sees.
@@ -67,56 +103,41 @@ impl Mounted {
 
     /// See Fat::list(). `None` is the root.
     pub fn files(&mut self, folder: Option<Entry>, skip: usize, out: &mut [Entry]) -> Result<usize, Code> {
-        let Storage { ftl, page, .. } = &mut *self.storage;
+        let Storage { page, .. } = &mut *self.storage;
+        let ftl = &mut self.chips;
         let folder = folder.map_or(self.fat.root, |folder| folder.cluster);
         self.fat.list(ftl, folder, skip, out, page).map_err(code)
     }
 
-    /// See Songs::list(). The first time it goes through the whole database.
+    /// See Songs::list(). The first time it goes through the whole disk.
     pub fn songs(&mut self, skip: usize, out: &mut [Song]) -> Result<usize, Code> {
-        let Storage { ftl, page, songs } = &mut *self.storage;
-        let fat = &self.fat;
-        if self.database.is_none() {
-            let path: [&[u8]; 3] = [b"iPod_Control", b"iTunes", b"iTunesDB"];
-            let mut file = File::new(&fat.find(ftl, &path, page).map_err(code)?);
-            songs.load(&mut Reader::new(ftl, fat, &mut file, page)).map_err(code)?;
-            self.database = Some(file);
+        if !self.listed {
+            self.songs.load(&mut self.chips, &self.fat, &mut self.storage.page).map_err(code)?;
+            self.listed = true;
         }
-        let Some(file) = &mut self.database else { return Err(0) };
-        songs.list(&mut Reader::new(ftl, fat, file, page), skip, out).map_err(code)
+        Ok(self.songs.list(skip, out))
     }
 }
 
 impl Mounted {
     /// Opens the sound file of a song, by its place in the list.
     pub fn open_song(&mut self, index: usize) -> Result<File, Code> {
-        let Storage { ftl, page, songs } = &mut *self.storage;
-        let fat = &self.fat;
-        let database = self.database.as_mut().ok_or(4u32)?;
-        let path = songs.path(&mut Reader::new(ftl, fat, database, page), index).map_err(code)?;
-        let mut folders: [&[u8]; 6] = [b""; 6];
-        let mut count = 0;
-        for name in path.get().split(|&c| c == b':').filter(|name| !name.is_empty()) {
-            *folders.get_mut(count).ok_or(4u32)? = name;
-            count += 1;
-        }
-        Ok(File::new(&fat.find(ftl, &folders[..count], page).map_err(code)?))
+        Ok(self.songs.get(index).ok_or(4u32)?.file())
     }
 
     /// Reads from a file. Returns how many bytes there were.
     pub fn read(&mut self, file: &mut File, at: u32, out: &mut [u8]) -> Result<usize, Code> {
-        let Storage { ftl, page, .. } = &mut *self.storage;
+        let Storage { page, .. } = &mut *self.storage;
+        let ftl = &mut self.chips;
         Reader::new(ftl, &self.fat, file, page).read(at, out).map_err(code)
     }
 }
 
 fn code(error: Error) -> Code {
     match error {
-        Error::Nand => 1,
-        Error::WrongPage => 2,
+        Error::Flash(code) => 2000 + code.unsigned_abs(),
         Error::OutOfRange => 3,
         Error::NotFound => 4,
-        Error::NoVfl(bank) => 10 + bank,
         Error::BadContext(which) => 100 + which as u32,
     }
 }
@@ -124,14 +145,50 @@ fn code(error: Error) -> Code {
 /// The whole disk, for the computer at the other side of the USB cable.
 impl Pages for Mounted {
     fn read(&mut self, page: u32, out: &mut [u8]) -> bool {
-        let Storage { ftl, page: buffer, .. } = &mut *self.storage;
+        let buffer = &mut self.storage.page;
         let (start, pages, kind) = self.fat.partition;
         if page < disk::GAP {
             disk::gap(page, pages, kind, out);
             return true;
         }
-        let good = ftl.read(start.wrapping_add(page - disk::GAP), buffer).is_ok();
+        let good = self.chips.read(start.wrapping_add(page - disk::GAP), buffer).is_ok();
         out.copy_from_slice(&buffer.0);
         good
+    }
+
+    fn writable(&self) -> bool {
+        flash::WRITE
+    }
+
+    fn write(&mut self, page: u32, data: &[u8]) -> bool {
+        let (start, pages, kind) = self.fat.partition;
+        let (mut page, mut data) = (page, data);
+        // Our table of partitions is not on the chips: it can only stay as it is.
+        while page < disk::GAP && !data.is_empty() {
+            let (first, rest) = data.split_at(flash::PAGE);
+            let buffer = &mut self.storage.page.0;
+            disk::gap(page, pages, kind, buffer);
+            if first != buffer {
+                return false;
+            }
+            (page, data) = (page + 1, rest);
+        }
+        if data.is_empty() {
+            return true;
+        }
+        // Never outside the partition: Apple's system is there.
+        let at = page - disk::GAP;
+        let count = (data.len() / flash::PAGE) as u32;
+        if at.checked_add(count).is_none_or(|end| end > pages) {
+            return false;
+        }
+        self.changed = true;
+        let good = self.chips.write(start.wrapping_add(at), data).is_ok();
+        self.written = Some(now_us());
+        good
+    }
+
+    fn sync(&mut self) -> bool {
+        self.written.is_none() || self.close()
     }
 }

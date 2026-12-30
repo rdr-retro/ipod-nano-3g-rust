@@ -41,3 +41,5 @@ SECTIONS
 ASSERT(_start == 0x22000000, "_start must be at the load address")
 /* The bootrom refuses more than 128 KB, with 2 KB of header. */
 ASSERT(_size < 0x1F700, "image too big to be loaded")
+/* usb.rs has its memory from there on. */
+ASSERT(_bss_end < 0x08380000, "too many variables")

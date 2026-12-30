@@ -1,6 +1,6 @@
 //! FAT32, read only, on top of the flash translation layer.
 
-use crate::ftl::{Error, Ftl, Nand, PAGE, Page, Result};
+use crate::flash::{Error, Flash, PAGE, Page, Result};
 
 /// Names are cut to this length.
 pub const NAME: usize = 40;
@@ -11,16 +11,22 @@ pub struct Entry {
     /// Latin-1, `len` bytes.
     name: [u8; NAME],
     len: u8,
+    /// The name may be cut: this is always the end of it.
+    extension: [u8; 3],
     pub folder: bool,
     pub cluster: u32,
     pub size: u32,
 }
 
 impl Entry {
-    pub const EMPTY: Entry = Entry { name: [0; NAME], len: 0, folder: false, cluster: 0, size: 0 };
+    pub const EMPTY: Entry = Entry { name: [0; NAME], len: 0, extension: [0; 3], folder: false, cluster: 0, size: 0 };
 
     pub fn name(&self) -> &[u8] {
         &self.name[..self.len as usize]
+    }
+
+    pub fn is_mp3(&self) -> bool {
+        self.extension.eq_ignore_ascii_case(b"MP3")
     }
 }
 
@@ -37,7 +43,7 @@ pub struct Fat {
 
 impl Fat {
     /// Finds the first FAT32 partition.
-    pub fn open<N: Nand>(ftl: &mut Ftl<N>, page: &mut Page) -> Result<Fat> {
+    pub fn open<N: Flash>(ftl: &mut N, page: &mut Page) -> Result<Fat> {
         let error = Err(Error::BadContext(6));
         ftl.read(0, page)?;
         let partition = (446..510).step_by(16).find(|&at| matches!(page.0[at + 4], 0x0B | 0x0C));
@@ -63,7 +69,7 @@ impl Fat {
         })
     }
 
-    fn next<N: Nand>(&self, ftl: &mut Ftl<N>, cluster: u32, page: &mut Page) -> Result<Option<u32>> {
+    fn next<N: Flash>(&self, ftl: &mut N, cluster: u32, page: &mut Page) -> Result<Option<u32>> {
         let entries = PAGE as u32 / 4;
         ftl.read(self.table.wrapping_add(cluster / entries), page)?;
         let next = page.u32(4 * (cluster % entries) as usize) & 0x0FFF_FFFF;
@@ -72,9 +78,9 @@ impl Fat {
 
     /// Calls `each` with every entry of a folder until it returns false.
     /// Hidden ones are included: the music is there.
-    fn visit<N: Nand>(
+    pub fn visit<N: Flash>(
         &self,
-        ftl: &mut Ftl<N>,
+        ftl: &mut N,
         folder: u32,
         page: &mut Page,
         mut each: impl FnMut(&Entry) -> bool,
@@ -111,15 +117,15 @@ impl Fat {
 
     /// First page of a cluster.
     fn place(&self, cluster: u32) -> u32 {
-        // On a damaged disk it can be anything: ftl.rs checks it.
+        // On a damaged disk it can be anything: flash.rs checks it.
         (cluster - 2).wrapping_mul(self.cluster_pages).wrapping_add(self.data)
     }
 
     /// Copies to `out` the entries of a folder after the first `skip`, and
     /// returns how many it has.
-    pub fn list<N: Nand>(
+    pub fn list<N: Flash>(
         &self,
-        ftl: &mut Ftl<N>,
+        ftl: &mut N,
         folder: u32,
         skip: usize,
         out: &mut [Entry],
@@ -137,7 +143,7 @@ impl Fat {
     }
 
     /// Finds a file or folder by its path from the root.
-    pub fn find<N: Nand>(&self, ftl: &mut Ftl<N>, path: &[&[u8]], page: &mut Page) -> Result<Entry> {
+    pub fn find<N: Flash>(&self, ftl: &mut N, path: &[&[u8]], page: &mut Page) -> Result<Entry> {
         let mut at = Entry { cluster: self.root, folder: true, ..Entry::EMPTY };
         for name in path {
             let mut found = None;
@@ -164,13 +170,16 @@ pub struct File {
 
 impl File {
     pub fn new(entry: &Entry) -> File {
-        File { start: entry.cluster, size: entry.size, last: (0, entry.cluster) }
+        File::at(entry.cluster, entry.size)
+    }
+    pub fn at(cluster: u32, size: u32) -> File {
+        File { start: cluster, size, last: (0, cluster) }
     }
 }
 
 /// Reads any part of a file.
 pub struct Reader<'a, N> {
-    ftl: &'a mut Ftl<N>,
+    ftl: &'a mut N,
     fat: &'a Fat,
     file: &'a mut File,
     page: &'a mut Page,
@@ -178,8 +187,8 @@ pub struct Reader<'a, N> {
     loaded: Option<u32>,
 }
 
-impl<'a, N: Nand> Reader<'a, N> {
-    pub fn new(ftl: &'a mut Ftl<N>, fat: &'a Fat, file: &'a mut File, page: &'a mut Page) -> Self {
+impl<'a, N: Flash> Reader<'a, N> {
+    pub fn new(ftl: &'a mut N, fat: &'a Fat, file: &'a mut File, page: &'a mut Page) -> Self {
         Reader { ftl, fat, file, page, loaded: None }
     }
 
@@ -230,12 +239,6 @@ impl<'a, N: Nand> Reader<'a, N> {
         self.bytes(at, &mut out[..count])?;
         Ok(count)
     }
-
-    pub fn u32(&mut self, at: u32) -> Result<u32> {
-        let mut bytes = [0; 4];
-        self.bytes(at, &mut bytes)?;
-        Ok(u32::from_le_bytes(bytes))
-    }
 }
 
 /// For fields that are not aligned.
@@ -271,6 +274,7 @@ fn finish(entry: &mut Entry, raw: &[u8]) {
         }
     }
     let half = |at: usize| u16::from_le_bytes([raw[at], raw[at + 1]]) as u32;
+    entry.extension.copy_from_slice(&raw[8..11]);
     entry.folder = raw[11] & 0x10 != 0;
     entry.cluster = half(20) << 16 | half(26);
     entry.size = half(30) << 16 | half(28);

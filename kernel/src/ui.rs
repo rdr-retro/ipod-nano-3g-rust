@@ -7,6 +7,7 @@ use crate::canvas::{Canvas, Rgb};
 use crate::fat::Entry;
 use crate::font;
 use crate::songs::Song;
+use crate::update::Found;
 use crate::port::{MAX_PORTS, Name};
 use crate::wheel::{self, Buttons, Event, RightFix};
 
@@ -32,7 +33,19 @@ pub enum Page {
     Files,
     Ports,
     Brightness,
+    Update,
     About,
+}
+
+/// Installing another version of the system.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Update {
+    /// The file has not been looked for.
+    Unknown,
+    Found(Found),
+    Working,
+    Done,
+    Failed(u32),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -44,15 +57,21 @@ enum Item {
     Brightness,
     Light,
     Wheel,
+    Off,
+    TurnOff,
+    Update,
     About,
 }
 
-static MAIN: [Item; 4] = [Item::Music, Item::Files, Item::Ports, Item::Settings];
-static SETTINGS: [Item; 4] = [Item::Brightness, Item::Light, Item::Wheel, Item::About];
+static MAIN: [Item; 5] = [Item::Music, Item::Files, Item::Ports, Item::Settings, Item::TurnOff];
+static SETTINGS: [Item; 6] = [Item::Brightness, Item::Light, Item::Off, Item::Wheel, Item::Update, Item::About];
 
 /// Choices of Item::Light, and the same in microseconds (0 = never).
 static LIGHT: [&[u8]; 4] = [b"Siempre", b"10 s", b"30 s", b"1 min"];
 static LIGHT_US: [u32; 4] = [0, 10_000_000, 30_000_000, 60_000_000];
+/// Choices of Item::Off: how long without music or touches, to turn off alone.
+static OFF: [&[u8]; 4] = [b"Nunca", b"5 min", b"10 min", b"30 min"];
+static OFF_US: [u32; 4] = [0, 300_000_000, 600_000_000, 1_800_000_000];
 /// Choices of Item::Wheel, and wheel clicks (96 per turn) to move one item.
 static WHEEL: [&[u8]; 3] = [b"Lenta", b"Normal", b"R\xE1pida"];
 static WHEEL_CLICKS: [i32; 3] = [12, 8, 5];
@@ -72,6 +91,9 @@ impl Item {
             Item::Brightness => b"Brillo",
             Item::Light => b"Luz",
             Item::Wheel => b"Rueda",
+            Item::Off => b"Apagado",
+            Item::TurnOff => b"Apagar",
+            Item::Update => b"Actualizar",
             Item::About => b"Acerca de",
         }
     }
@@ -89,7 +111,7 @@ impl Page {
     /// Where MENU goes.
     fn parent(self) -> Page {
         match self {
-            Page::Brightness | Page::About => Page::Settings,
+            Page::Brightness | Page::Update | Page::About => Page::Settings,
             Page::Song => Page::Music,
             _ => Page::Main,
         }
@@ -104,6 +126,7 @@ impl Page {
             Page::Files => Item::Files.name(),
             Page::Ports => Item::Ports.name(),
             Page::Brightness => Item::Brightness.name(),
+            Page::Update => Item::Update.name(),
             Page::About => Item::About.name(),
         }
     }
@@ -232,6 +255,10 @@ pub struct State {
     main_selected: i32,
     pub brightness: i32,
     light: u8,
+    off: u8,
+    /// The user wants it off.
+    pub turn_off: bool,
+    pub update: Update,
     wheel: u8,
     /// False while the light is off: the next touch only turns it on.
     pub awake: bool,
@@ -285,7 +312,10 @@ impl State {
             songs: List::new(0),
             main_selected: 0,
             brightness: 16,
-            light: 0,
+            light: 2,
+            off: 2,
+            turn_off: false,
+            update: Update::Unknown,
             wheel: 1,
             awake: true,
             battery: None,
@@ -324,6 +354,26 @@ impl State {
     pub fn should_sleep(&self, idle_us: u32) -> bool {
         let limit = LIGHT_US[self.light as usize];
         self.awake && limit != 0 && idle_us > limit
+    }
+
+    /// Is it time to turn off, `idle_us` after the last touch or music?
+    pub fn should_turn_off(&self, idle_us: u32) -> bool {
+        let limit = OFF_US[self.off as usize];
+        limit != 0 && idle_us > limit
+    }
+
+    /// Losing the power halfway would leave it without a system.
+    fn enough_battery(&self) -> bool {
+        self.battery.is_some_and(|battery| battery.percent >= 20)
+    }
+
+    fn can_install(&self) -> bool {
+        matches!(self.update, Update::Found(Found::Ready(_))) && self.enough_battery()
+    }
+
+    /// Holding it down turns the iPod off.
+    pub fn play_held(&self) -> bool {
+        self.buttons.has(Buttons::PLAY)
     }
 
     /// Forgets the finger and the buttons, when the wheel is switched off.
@@ -422,6 +472,7 @@ impl State {
             }
             Page::Song if self.playing != Some(self.songs.selected) => self.play(),
             Page::Song => self.paused = !self.paused,
+            Page::Update if self.can_install() => self.update = Update::Working,
             _ => {}
         }
         let Some(items) = self.page.items() else { return };
@@ -432,7 +483,13 @@ impl State {
             Item::Settings => self.open(Page::Settings),
             Item::Brightness => self.open(Page::Brightness),
             Item::About => self.open(Page::About),
+            Item::Update => {
+                self.update = Update::Unknown;
+                self.open(Page::Update);
+            }
             Item::Light => self.light = (self.light + 1) % LIGHT.len() as u8,
+            Item::Off => self.off = (self.off + 1) % OFF.len() as u8,
+            Item::TurnOff => self.turn_off = true,
             Item::Wheel => self.wheel = (self.wheel + 1) % WHEEL.len() as u8,
         }
     }
@@ -479,6 +536,21 @@ impl State {
         self.residue %= step;
     }
 
+    /// The files on the disk have changed: everything has to be read again.
+    pub fn refresh(&mut self) {
+        self.playing = None;
+        self.play_error = None;
+        self.files = Files::new();
+        self.songs = List::new(0);
+        self.ports = None;
+        self.launch = None;
+        self.update = Update::Unknown;
+        self.port = 0;
+        if self.page == Page::Song {
+            self.page = Page::Music;
+        }
+    }
+
     /// The list of this page, if it is of those that fill the screen.
     pub fn long_list(&mut self) -> Option<&mut List> {
         match self.page {
@@ -493,6 +565,7 @@ impl State {
         match item {
             Item::Light => Some(LIGHT[self.light as usize]),
             Item::Wheel => Some(WHEEL[self.wheel as usize]),
+            Item::Off => Some(OFF[self.off as usize]),
             _ => None,
         }
     }
@@ -556,7 +629,7 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
     if old.selected != new.selected {
         out[0] = Some(row(old.selected));
         out[1] = Some(row(new.selected));
-    } else if (old.light, old.wheel) != (new.light, new.wheel) {
+    } else if (old.light, old.wheel, old.off) != (new.light, new.wheel, new.off) {
         out[1] = Some(row(new.selected));
     }
     if old.brightness != new.brightness {
@@ -574,6 +647,9 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
     if new.page == Page::Ports
         && (old.ports, old.port, old.launch, old.port_result) != (new.ports, new.port, new.launch, new.port_result)
     {
+        out[0] = Some(SCREEN);
+    }
+    if new.page == Page::Update && old.update != new.update {
         out[0] = Some(SCREEN);
     }
     if new.page == Page::Song {
@@ -624,6 +700,7 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
             c.fill(SLIDER, TRACK);
             c.fill(Rect { w: s.brightness * SLIDER.w / MAX_BRIGHTNESS, ..SLIDER }, BLUE);
         }
+        Page::Update => update(s, c),
         Page::About => about(s, c),
     }
 }
@@ -706,6 +783,10 @@ fn at_right(text: &[u8], r: Rect, ink: u16, c: &mut Canvas) {
 }
 
 fn songs(list: &List, rows: &Rows, c: &mut Canvas) {
+    if list.total == 0 && !list.stale && list.error.is_none() {
+        c.centred(b"No hay canciones", 105, BLACK);
+        return c.centred(b"Copia archivos MP3 desde el ordenador", 130, GREY);
+    }
     long_list(list, c, |i, r, ink, soft, c| {
         let song = &rows.songs[i];
         c.text(cut(title(song), 190), TEXT_LEFT, r.y + 3, ink);
@@ -847,7 +928,9 @@ fn picture(item: Item, c: &mut Canvas) {
         Item::Brightness => ([255, 200, 70], [230, 110, 20]),
         Item::Light => ([150, 130, 220], [70, 50, 140]),
         Item::Wheel => ([110, 210, 160], [20, 120, 100]),
+        Item::Off | Item::TurnOff => ([230, 110, 100], [130, 30, 40]),
         Item::About => ([130, 190, 235], [40, 80, 150]),
+        Item::Update => ([120, 200, 220], [30, 90, 140]),
     };
     c.gradient(PICTURE, top, bottom, 1);
 
@@ -899,6 +982,17 @@ fn picture(item: Item, c: &mut Canvas) {
                 (43 * 43..=50 * 50).contains(&d2) || hands
             }
             Item::Wheel => (21 * 21..=52 * 52).contains(&d2) || d2 <= 16 * 16,
+            Item::Off | Item::TurnOff => {
+                // A ring open at the top, with a line there.
+                let line = x.abs() <= 4 && (-50..=-4).contains(&y);
+                line || (34 * 34..=44 * 44).contains(&d2) && (y > 0 || x.abs() > 14)
+            }
+            Item::Update => {
+                // An arrow that goes down to a tray.
+                let arrow = x.abs() <= 8 && (-46..=0).contains(&y) || y >= -4 && y + x.abs() <= 22;
+                let tray = (26..=44).contains(&y) && x.abs() <= 46 && (y >= 36 || x.abs() >= 38);
+                arrow || tray
+            }
             Item::About => {
                 let dot = x * x + (y + 24) * (y + 24) <= 7 * 7;
                 let letter = dot || x.abs() <= 5 && (-10..=30).contains(&y);
@@ -906,6 +1000,36 @@ fn picture(item: Item, c: &mut Canvas) {
             }
         }
     });
+}
+
+fn update(s: &State, c: &mut Canvas) {
+    let mut lines = |above: &[u8], below: &[u8]| {
+        c.centred(above, 105, BLACK);
+        c.centred(below, 130, GREY);
+    };
+    match &s.update {
+        Update::Unknown => lines(b"Comprobando...", b""),
+        Update::Found(Found::Nothing) => lines(b"No hay ninguna versi\xF3n nueva", b"Copia Sistema.n3g al disco del iPod"),
+        Update::Found(Found::Same(name)) => lines(trimmed(name), b"Ya est\xE1 instalada"),
+        Update::Found(Found::Ready(name)) => {
+            lines(trimmed(name), b"Preparada");
+            let text: &[u8] =
+                if s.enough_battery() { b"Pulsa el centro para instalarla" } else { b"Hace falta un 20 % de bater\xEDa" };
+            c.centred(text, HINT.y, BLACK);
+        }
+        Update::Working => lines(b"Instalando...", b"No lo apagues ni toques nada"),
+        Update::Done => lines(b"Instalada", b"El iPod se va a reiniciar"),
+        Update::Failed(code) => {
+            let mut text = Text::new();
+            text.push(b"Error ");
+            text.number(*code);
+            lines(b"No se puede instalar", text.bytes());
+            // See nor::Fault: this is the only one that leaves nothing.
+            if *code == 35 {
+                c.centred(b"NO LO APAGUES", HINT.y, RED);
+            }
+        }
+    }
 }
 
 fn about(s: &State, c: &mut Canvas) {

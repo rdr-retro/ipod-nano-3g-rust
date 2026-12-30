@@ -491,6 +491,22 @@ impl Pipe for Bulk {
         wr(ep(OUT, self.ep_out, SIZE), 1 << 19 | self.packet() as u32);
         set(ep(OUT, self.ep_out, CTL), ENABLE | CLEAR_NAK);
     }
+    fn collect(&mut self, slot: usize, size: usize) {
+        let packets = size.div_ceil(self.packet()) as u32;
+        wr(ep(OUT, self.ep_out, INT), DONE);
+        wr(ep(OUT, self.ep_out, ADDRESS), PLACES + (slot * CHUNK) as u32);
+        wr(ep(OUT, self.ep_out, SIZE), packets << 19 | packets * self.packet() as u32);
+        set(ep(OUT, self.ep_out, CTL), ENABLE | CLEAR_NAK);
+    }
+    fn collected(&mut self, size: usize) -> Option<usize> {
+        let flags = ep(OUT, self.ep_out, INT);
+        if rd(flags) & DONE == 0 {
+            return None;
+        }
+        wr(flags, DONE);
+        let asked = size.div_ceil(self.packet()) * self.packet();
+        Some(asked.saturating_sub(rd(ep(OUT, self.ep_out, SIZE)) as usize & 0x7FFFF))
+    }
     fn heard(&mut self) -> Option<&[u8]> {
         let flags = ep(OUT, self.ep_out, INT);
         if rd(flags) & DONE == 0 {

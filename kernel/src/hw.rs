@@ -68,6 +68,12 @@ pub fn delay_ms(ms: u32) {
     delay_us(ms * 1000);
 }
 
+/// Starts everything again, as after turning on.
+pub fn restart() -> ! {
+    wr(0x3C80_0000, 0x10_0000);
+    loop {}
+}
+
 // ---- GPIO ----
 
 pub const GPIO: u32 = 0x3CF0_0000;

@@ -140,6 +140,18 @@ fn battery_mv() -> Result<u32> {
     Ok(2500 + sum / 4 * 2000 / 1023)
 }
 
+/// Turns everything off but the PMU itself. Returns only if it could not.
+pub fn power_off() {
+    const EVENTS: u8 = 0x02;
+    const MASKS: u8 = 0x06;
+    // What can wake it up, as Rockbox leaves it: cable and hold switch, apart
+    // from the buttons. And forget what has already happened.
+    for (reg, value) in [(MASKS, 0xC7), (MASKS + 1, 0xFE), (EVENTS, 0xFF), (EVENTS + 1, 0xFF), (0x08, 0x01)] {
+        let _ = pmu_write(reg, value);
+    }
+    delay_ms(2000);
+}
+
 /// Something gives power through the USB cable.
 pub fn cable() -> Result<bool> {
     Ok(pmu_read(0x04)? & 0x08 != 0)

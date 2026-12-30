@@ -1,6 +1,7 @@
 //! Tiny operating system for the iPod nano 3G (Samsung S5L8702, ARM926EJ-S).
 //!
-//! Runs from IRAM through wInd3x's haxed DFU and never touches NAND or NOR.
+//! Runs from RAM through wInd3x's haxed DFU. It writes to the NAND
+//! and the NOR only in builds with the feature `write`.
 //! Hardware setup follows Rockbox (GPLv2 or later).
 #![no_std]
 #![no_main]
@@ -11,13 +12,13 @@ mod buzzer;
 mod canvas;
 mod disk;
 mod fat;
+mod flash;
 mod font;
-mod ftl;
 mod hw;
 mod lcd;
 mod mmu;
 mod mp3;
-mod nand;
+mod nor;
 mod panel;
 mod player;
 mod pmu;
@@ -25,6 +26,7 @@ mod port;
 mod songs;
 mod storage;
 mod ui;
+mod update;
 mod usb;
 mod wheel;
 
@@ -34,7 +36,7 @@ use canvas::{Canvas, PIXELS};
 use hw::{delay_ms, now_us};
 use player::{Player, Work};
 use storage::{Mounted, Storage};
-use ui::{Rows, State};
+use ui::{Rows, State, Update};
 use wheel::Queue;
 
 global_asm!(include_str!("boot.s"), options(raw));
@@ -81,6 +83,26 @@ fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mou
     });
 }
 
+/// Turns the iPod off. Everything must be closed. Comes back if it could not.
+fn turn_off() {
+    pmu::backlight(0);
+    let _ = lcd::sleep();
+    // The button that asked for it would turn it on again: wait for it.
+    let start = now_us();
+    let mut free = 0;
+    while free < 5 && now_us().wrapping_sub(start) < 10_000_000 {
+        while wheel::poll().is_some() {}
+        wheel::ask();
+        delay_ms(30);
+        match wheel::poll().and_then(wheel::decode) {
+            Some(wheel::Event::Answer(buttons) | wheel::Event::Change(buttons, _)) if buttons.0 != 0 => free = 0,
+            _ => free += 1,
+        }
+    }
+    wheel::stop();
+    pmu::power_off();
+}
+
 /// Paints an area in memory and sends it to the panel. Packets that arrive meanwhile go to `queue`.
 fn draw(area: ui::Rect, state: &State, rows: &Rows, queue: &mut Queue) {
     let idle = || {
@@ -119,6 +141,9 @@ extern "C" fn main() -> ! {
     let mut picture_pending = false;
     let (mut last_packet, mut last_hold, mut last_battery) = (now_us(), now_us(), now_us());
     let mut last_touch = now_us();
+    let mut last_play = now_us(); // without the PLAY button down
+    let mut last_idle = now_us(); // without music or cable
+    let mut empty = 0;
     let (mut measured, mut busy) = (now_us(), 0);
     let (mut last_work, mut gap, mut damaged, mut doubts) = (None, 0, 0, 0);
     state.fast = hw::fast();
@@ -137,6 +162,12 @@ extern "C" fn main() -> ! {
         let old = state;
         if let Some(Ok(memory)) = &mut storage {
             usb.poll(memory);
+            if memory.being_written() {
+                state.playing = None; // its file may be the one that changes
+            }
+            if memory.settle(false) {
+                state.refresh();
+            }
         }
         state.usb = usb.connected();
         state.plug(headphones);
@@ -159,6 +190,9 @@ extern "C" fn main() -> ! {
         if since(last_battery) > 5_000_000 {
             last_battery = now_us();
             state.battery = pmu::battery().ok();
+            // Turning off in time closes the files; three times, to be sure.
+            let flat = matches!(state.battery, Some(battery) if battery.percent == 0) && !cable;
+            empty = if flat { empty + 1 } else { 0 };
         }
 
         if let (Some(song), Some(Ok(memory)), false) = (&mut player, &mut storage, state.paused) {
@@ -228,6 +262,13 @@ extern "C" fn main() -> ! {
             gap = 0;
         }
 
+        // If the files have just changed, the program may be somewhere else.
+        if state.launch.is_some()
+            && let Some(Ok(memory)) = &mut storage
+            && memory.settle(true)
+        {
+            state.refresh();
+        }
         if let Some(index) = state.launch {
             // Silence, and the screen says that it is loading.
             player = None;
@@ -247,6 +288,30 @@ extern "C" fn main() -> ! {
             draw(ui::SCREEN, &state, &rows, &mut queue);
         }
 
+        if !state.play_held() {
+            last_play = now_us();
+        }
+        if state.playing.is_some() && !state.paused || cable {
+            last_idle = now_us();
+        }
+        let idle = since(last_touch).min(since(last_idle));
+        if state.turn_off || since(last_play) > 2_500_000 || state.should_turn_off(idle) || empty >= 3 {
+            player = None; // and with it the sound chip
+            state.playing = None;
+            usb.stop();
+            (state.usb, cable) = (false, false);
+            if let Some(Ok(memory)) = &mut storage && memory.settle(true) {
+                state.refresh();
+            }
+            turn_off();
+            // Still here: go on as before.
+            (state.turn_off, state.awake, empty) = (false, true, 0);
+            state.release();
+            queue = Queue::new();
+            show(&state, &rows);
+            wheel::start();
+            (last_touch, last_play, last_idle) = (now_us(), now_us(), now_us());
+        }
         if state.should_sleep(since(last_touch)) {
             state.awake = false;
         }
@@ -265,6 +330,45 @@ extern "C" fn main() -> ! {
         if matches!(stale(&mut state), Some((true, _))) {
             load_rows(&mut state, &mut rows, &mut storage);
             draw(ui::SCREEN, &state, &rows, &mut queue);
+        }
+        if state.page == ui::Page::Update {
+            match state.update {
+                Update::Unknown => {
+                    player = None; // the sound shares memory and time
+                    state.playing = None;
+                    state.update = match storage.get_or_insert_with(Storage::mount) {
+                        Ok(memory) => match update::find(memory) {
+                            Ok(found) => Update::Found(found),
+                            Err(code) => Update::Failed(code),
+                        },
+                        Err(code) => Update::Failed(*code),
+                    };
+                    draw(ui::SCREEN, &state, &rows, &mut queue);
+                }
+                // It is already on the screen.
+                Update::Working => {
+                    player = None;
+                    usb.stop();
+                    (state.usb, cable) = (false, false);
+                    // If the files have changed, look at them again.
+                    if let Some(Ok(memory)) = &mut storage && memory.settle(true) {
+                        state.refresh();
+                        continue;
+                    }
+                    state.update = match update::install() {
+                        Ok(()) => Update::Done,
+                        Err(code) => Update::Failed(code),
+                    };
+                    draw(ui::SCREEN, &state, &rows, &mut queue);
+                    if state.update == Update::Done {
+                        delay_ms(2500);
+                        pmu::backlight(0);
+                        hw::restart();
+                    }
+                    (last_touch, last_idle) = (now_us(), now_us());
+                }
+                _ => {}
+            }
         }
         if state.page == ui::Page::Ports && state.ports.is_none() {
             state.ports = Some(match storage.get_or_insert_with(Storage::mount) {
@@ -306,6 +410,9 @@ extern "C" fn main() -> ! {
             if plugged != cable {
                 cable = plugged;
                 usb.stop();
+                if let Some(Ok(memory)) = &mut storage && memory.settle(true) {
+                    state.refresh();
+                }
                 if cable && let Ok(memory) = storage.get_or_insert_with(Storage::mount) {
                     let _ = usb.start(memory.blocks());
                 }

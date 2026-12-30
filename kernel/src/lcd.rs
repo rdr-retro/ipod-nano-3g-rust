@@ -62,6 +62,15 @@ pub fn init() -> core::result::Result<(), u32> {
     Ok(())
 }
 
+/// Panel off, before turning everything off.
+pub fn sleep() -> Result {
+    lcd_mode(MODE_CMD)?;
+    lcd_cmd(0x28, &[])?;
+    lcd_cmd(0x10, &[])?;
+    delay_ms(120);
+    Ok(())
+}
+
 /// Prepares the panel to receive the pixels of an area.
 fn begin(r: Rect) -> Result {
     let (x1, y1) = (r.x + r.w - 1, r.y + r.h - 1);

@@ -1,6 +1,6 @@
 //! The iPod seen as a USB disk: the "bulk-only" way of giving orders to a
-//! disk, and the few SCSI orders that computers use. Read only: orders to
-//! write are refused, and computers are told that the disk is protected.
+//! disk, and the few SCSI orders that computers use. If the memory cannot be
+//! written, computers are told that the disk is protected.
 //!
 //! No hardware access, so it can also be run on a PC.
 
@@ -24,12 +24,21 @@ pub trait Pipe {
     fn listen(&mut self);
     /// The packet, once it is here.
     fn heard(&mut self) -> Option<&[u8]>;
+    /// Gets ready for `size` bytes, that go to one of the places.
+    fn collect(&mut self, slot: usize, size: usize);
+    /// How many of those `size` bytes came, once it is over.
+    fn collected(&mut self, size: usize) -> Option<usize>;
 }
 
 /// Where the data comes from.
 pub trait Pages {
     /// False if it could not be read.
     fn read(&mut self, page: u32, out: &mut [u8]) -> bool;
+    fn writable(&self) -> bool;
+    /// Writes one or more whole pages. False if it could not.
+    fn write(&mut self, page: u32, data: &[u8]) -> bool;
+    /// The computer has finished for now.
+    fn sync(&mut self) -> bool;
 }
 
 /// What went wrong, for the computer: kind, code and detail.
@@ -37,6 +46,7 @@ type Sense = [u8; 3];
 const FINE: Sense = [0, 0, 0];
 const NO_DISK: Sense = [2, 0x3A, 0];
 const UNREADABLE: Sense = [3, 0x11, 0];
+const NOT_WRITTEN: Sense = [3, 0x0C, 0];
 const UNKNOWN: Sense = [5, 0x20, 0];
 const OUT_OF_RANGE: Sense = [5, 0x21, 0];
 const BAD_FIELD: Sense = [5, 0x24, 0];
@@ -49,6 +59,8 @@ enum Stage {
     Order,
     /// Sending pages.
     Read,
+    /// Receiving pages.
+    Write,
     /// Throwing away what arrives.
     Discard,
     /// The data is over: an empty packet to say so, if it is needed.
@@ -70,7 +82,7 @@ pub struct Disk {
     result: Sense,
     /// That of the order before, to be asked for.
     sense: Sense,
-    // Reading: next page, bytes that remain to be read, and the two places.
+    // Next page, bytes that remain to be read or asked for, and the two places.
     page: u32,
     left: u32,
     filled: [usize; 2],
@@ -128,9 +140,10 @@ impl Disk {
                     return true;
                 }
                 order.copy_from_slice(packet);
-                self.obey(&order, pipe);
+                self.obey(&order, pipe, memory);
             }
             Stage::Read => return self.read(pipe, memory),
+            Stage::Write => return self.write(pipe, memory),
             Stage::Discard => {
                 let Some(packet) = pipe.heard() else { return false };
                 self.moved = self.moved.saturating_add(packet.len() as u32);
@@ -175,7 +188,7 @@ impl Disk {
         true
     }
 
-    fn obey(&mut self, order: &[u8; 31], pipe: &mut impl Pipe) {
+    fn obey(&mut self, order: &[u8; 31], pipe: &mut impl Pipe, memory: &mut impl Pages) {
         self.tag.copy_from_slice(&order[4..8]);
         self.expected = u32::from_le_bytes([order[8], order[9], order[10], order[11]]);
         self.from_computer = order[12] & 0x80 == 0 && self.expected > 0;
@@ -187,6 +200,7 @@ impl Disk {
         let mut size = 0;
         let last = self.blocks - 1;
         let present = !self.ejected;
+        let protected = if memory.writable() { 0 } else { 0x80 };
         match scsi[0] {
             // Sense: what went wrong
             0x03 => {
@@ -223,16 +237,21 @@ impl Disk {
             0x1B => {
                 if scsi[4] & 2 != 0 {
                     self.ejected = scsi[4] & 1 == 0;
+                    if self.ejected && !memory.sync() {
+                        self.result = NOT_WRITTEN;
+                    }
                 }
             }
-            0x1E | 0x35 | 0x2F => {} // do not let it out, save, check: nothing to do
-            // Settings, short and long: only that it is protected
+            // Do not let it out, save, check: nothing to do. What has been
+            // written is safe before saying so.
+            0x1E | 0x35 | 0x2F => {}
+            // Settings, short and long: only if it is protected
             0x1A => {
-                answer[..4].copy_from_slice(&[3, 0, 0x80, 0]);
+                answer[..4].copy_from_slice(&[3, 0, protected, 0]);
                 size = scsi[4].min(4) as usize;
             }
             0x5A => {
-                answer[..8].copy_from_slice(&[0, 6, 0, 0x80, 0, 0, 0, 0]);
+                answer[..8].copy_from_slice(&[0, 6, 0, protected, 0, 0, 0, 0]);
                 size = (scsi[7] as usize) << 8 | scsi[8] as usize;
                 size = size.min(8);
             }
@@ -273,6 +292,29 @@ impl Disk {
                     self.result = BAD_FIELD;
                 }
             }
+            // Write, in two sizes
+            0x2A | 0xAA if present && protected == 0 => {
+                let block = be32(&scsi[2..6]);
+                let count = if scsi[0] == 0x2A {
+                    (scsi[7] as u32) << 8 | scsi[8] as u32
+                } else {
+                    be32(&scsi[6..10])
+                };
+                if block > self.blocks || count > self.blocks - block {
+                    self.result = OUT_OF_RANGE;
+                } else if count.checked_mul(BLOCK as u32) != Some(self.expected)
+                    || count > 0 && !self.from_computer
+                {
+                    self.result = BAD_FIELD; // half a block would damage the rest
+                } else if count > 0 {
+                    self.page = block * PAGES;
+                    self.left = self.expected;
+                    self.filling = 0;
+                    self.collect(pipe);
+                    self.stage = Stage::Write;
+                    return;
+                }
+            }
             0x0A | 0x2A | 0xAA | 0x2E | 0x04 | 0x42 | 0x41 => self.result = PROTECTED,
             0x00 | 0x23 | 0x25 | 0x28 | 0xA8 => self.result = NO_DISK,
             _ => self.result = UNKNOWN,
@@ -288,6 +330,44 @@ impl Disk {
                 self.moved = size as u32;
             }
         }
+    }
+
+    /// Asks for what fits in the next place.
+    fn collect(&mut self, pipe: &mut impl Pipe) {
+        let size = (self.left as usize).min(CHUNK);
+        self.filled[self.filling] = size;
+        self.left -= size as u32;
+        pipe.collect(self.filling, size);
+    }
+
+    /// One place is filled by the computer while the other is written.
+    fn write(&mut self, pipe: &mut impl Pipe, memory: &mut impl Pages) -> bool {
+        let slot = self.filling;
+        let size = self.filled[slot];
+        let Some(came) = pipe.collected(size) else { return false };
+        if came != size {
+            self.result = NOT_WRITTEN; // it has stopped halfway
+            self.stage = Stage::Status;
+            return true;
+        }
+        let last = self.left == 0;
+        if !last {
+            self.filling ^= 1;
+            self.collect(pipe);
+        }
+        // After an error the rest is thrown away.
+        if self.result == FINE {
+            if memory.write(self.page, &pipe.place(slot)[..size]) {
+                self.moved += size as u32;
+            } else {
+                self.result = NOT_WRITTEN;
+            }
+        }
+        self.page += (size / PAGE) as u32;
+        if last {
+            self.stage = Stage::Status;
+        }
+        true
     }
 
     /// One place is filled while the other is on its way.
