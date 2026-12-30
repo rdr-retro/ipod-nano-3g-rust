@@ -165,7 +165,7 @@ you need your own copy of its APK, unpacked and decompiled with jadx.
 
 Controls: the finger on the wheel walks in that direction, the centre button changes of
 character, MENU or PLAY pause, MENU for 3 seconds leaves. In menus, turn and press. Saved games
-last until the iPod is restarted. Tested in emulation, **not yet on hardware**.
+last until the iPod is restarted. Working on hardware.
 
 ## Build
 
