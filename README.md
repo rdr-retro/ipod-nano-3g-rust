@@ -114,7 +114,7 @@ ipod-nano-3g-rust/
 │       ├── buzzer.rs  # Music through the buzzer, with a fast interrupt
 │       ├── mp3.rs     # Binding to libmad
 │       └── player.rs  # Plays a file
-├── tools/font.py      # Packs a BDF font into font.rs
+├── tools/font.py      # Draws a TrueType font into font.rs, with soft edges
 ├── tools/battery.py  # Shows BATERIA.N3G
 ├── tools/pack.py     # Makes Sistema.n3g
 ├── tools/squeeze.py  # Compresses the system
@@ -261,8 +261,8 @@ Looks for `05ac:1262` (disk mode) or `05ac:1223` (DFU mode).
 GPL-2.0-or-later (see `LICENSE`). The LCD panel sequences and hardware setup are derived
 from Rockbox: `lcd-nano3g.c` is (C) 2017 Cástor Muñoz, and `nand-nano3g.c` and
 `ftl-nano3g.c` are (C) 2009 Michael Sparmann and (C) 2026 Andrew Rice. libmad is
-(C) 2000-2004 Underbit Technologies, Inc., with the changes made by Rockbox. The font is Adobe
-Helvetica, with its own licence in `font.rs`.
+(C) 2000-2004 Underbit Technologies, Inc., with the changes made by Rockbox. The font is
+drawn from Liberation Sans, under the SIL Open Font License (see `font.rs`).
 
 Apple's firmware is not included. It can be downloaded from Apple:
 <http://appldnld.apple.com/iPod/SBML/osx/bundles/061-5164.20080722.hnt3A/iPod_26.1.1.3.ipsw>

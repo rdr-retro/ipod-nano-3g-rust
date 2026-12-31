@@ -9,6 +9,13 @@ pub const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 
 pub type Rgb = [i32; 3];
 
+/// `part` / 32 of `b` over `a`. The three colours are worked out at once.
+fn mix(a: u16, b: u16, part: u32) -> u16 {
+    let apart = |c: u16| (c as u32 | (c as u32) << 16) & 0x07E0_F81F;
+    let both = (apart(a) * (32 - part) + apart(b) * part) >> 5 & 0x07E0_F81F;
+    (both | both >> 16) as u16
+}
+
 pub struct Canvas<'a> {
     pixels: &'a mut [u16; PIXELS],
     clip: Rect,
@@ -68,9 +75,18 @@ impl<'a> Canvas<'a> {
     pub fn text(&mut self, text: &[u8], mut x: i32, y: i32, color: u16) {
         for &c in text {
             let glyph = font::glyph(c);
-            let r = Rect { x, y, w: glyph.width, h: font::HEIGHT };
-            self.shape(r, color, |x, y| glyph.lit(x, y));
-            x += glyph.width;
+            let (left, top, w, h) = glyph.place();
+            let r = Rect { x: x + left, y: y + top, w, h };
+            let (x0, x1, y0, y1) = self.visible(r);
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let ink = glyph.ink(px - r.x, py - r.y);
+                    if ink > 0 && let Some(pixel) = self.pixels.get_mut((py * WIDTH + px) as usize) {
+                        *pixel = if ink == 15 { color } else { mix(*pixel, color, 2 * ink + 1) };
+                    }
+                }
+            }
+            x += glyph.width();
         }
     }
 

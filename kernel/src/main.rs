@@ -331,7 +331,7 @@ extern "C" fn main() -> ! {
             usb.stop();
             (state.usb, cable) = (false, false);
             state.port_result = match &mut storage {
-                Some(Ok(memory)) => Some(port::run(memory, &ports[index], state.volume)),
+                Some(Ok(memory)) => Some(port::run(memory, &ports[index], state.volume, state.brightness as u8)),
                 _ => None,
             };
             state.launch = None;
@@ -474,8 +474,14 @@ extern "C" fn main() -> ! {
             last_hold = now_us();
             let hold = pmu::hold().unwrap_or(held);
             if hold && !held {
+                // The screen goes off; the music goes on.
                 wheel::stop();
                 state.release();
+                if state.awake {
+                    state.awake = false;
+                    pmu::backlight(0);
+                    let _ = lcd::sleep();
+                }
             } else if held && !hold {
                 state.awake = true;
                 last_touch = now_us();

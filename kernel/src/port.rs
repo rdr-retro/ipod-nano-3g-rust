@@ -9,6 +9,7 @@ use crate::fat::{Entry, File};
 use crate::hw::*;
 use crate::mmu::UNCACHED;
 use crate::saved::{Short, crc32};
+use crate::nap::Naps;
 use crate::storage::{Code, Mounted};
 use crate::wheel::{self, Buttons, Event, RightFix};
 use crate::{lcd, pmu, ui};
@@ -114,7 +115,8 @@ struct Running {
     buttons: Buttons,
     finger: Option<u8>,
     right_fix: RightFix,
-    held: bool,
+    /// Level of the backlight.
+    light: u8,
     last_packet: u32,
     last_look: u32,
     /// The time in microseconds, that needs more than 32 bits.
@@ -196,9 +198,6 @@ impl Running {
 
     /// Attends to the wheel.
     fn listen(&mut self) {
-        if self.held {
-            return;
-        }
         while let Some(raw) = wheel::poll() {
             self.last_packet = now_us();
             let buttons = match wheel::decode(raw) {
@@ -217,28 +216,21 @@ impl Running {
         }
     }
 
-    /// Attends to the hold switch and to the headphones.
-    fn look(&mut self) {
+    /// Attends to the headphones. True if the hold switch has been locked.
+    fn look(&mut self) -> bool {
         if now_us().wrapping_sub(self.last_look) < 200_000 {
-            return;
+            return false;
         }
         self.last_look = now_us();
         if now_us().wrapping_sub(self.saves.last_look) > 5_000_000 {
             self.saves.store();
-        }
-        let held = pmu::hold().unwrap_or(self.held);
-        if held != self.held {
-            self.held = held;
-            self.buttons = Buttons(0);
-            self.finger = None;
-            self.right_fix = RightFix::new();
-            if held { wheel::stop() } else { wheel::start() }
         }
         let headphones = audio::headphones();
         if headphones != self.headphones {
             self.headphones = headphones;
             self.connect();
         }
+        pmu::hold().unwrap_or(false)
     }
 }
 
@@ -297,10 +289,45 @@ extern "C" fn sound(pairs: *const [i16; 2], count: i32) {
     }
 }
 
+/// With the hold switch locked the game stops and the screen goes off. For
+/// the game no time passes.
+fn pause() {
+    sent();
+    wheel::stop();
+    let state = running();
+    state.saves.store();
+    state.output = None;
+    pmu::backlight(0);
+    let _ = lcd::sleep();
+    let mut naps = Naps::new();
+    // After a while it turns off: what the game had saved is on the disk.
+    let start = now_us();
+    while pmu::hold().unwrap_or(true) {
+        naps.nap(100_000);
+        delay_ms(1);
+        if now_us().wrapping_sub(start) > 1_800_000_000 {
+            // SAFETY: as in Saves::store().
+            let _ = unsafe { (*state.saves.memory).finish() };
+            pmu::power_off();
+        }
+    }
+    let _ = lcd::init();
+    pmu::backlight(state.light);
+    wheel::start();
+    state.buttons = Buttons(0);
+    state.finger = None;
+    state.right_fix = RightFix::new();
+    state.connect();
+    state.last = now_us();
+}
+
 extern "C" fn buttons(finger: *mut i32) -> i32 {
     let running = running();
     running.listen();
-    running.look();
+    if running.look() {
+        pause();
+    }
+    let running = self::running();
     // SAFETY: the port gives the place for it.
     unsafe { *finger = running.finger.map_or(-1, |finger| finger as i32) };
     running.buttons.0 as i32
@@ -308,7 +335,7 @@ extern "C" fn buttons(finger: *mut i32) -> i32 {
 
 /// Runs a port until it ends. Returns the screens that it showed each second,
 /// or what went wrong. The wheel has to be on, and the sound off.
-pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Result<u32, Name> {
+pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32, light: u8) -> core::result::Result<u32, Name> {
     let (size, _) = load(memory, entry)?;
     let code = LOADED + HEAD;
     let mut state = Running {
@@ -318,7 +345,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Re
         buttons: Buttons(0),
         finger: None,
         right_fix: RightFix::new(),
-        held: false,
+        light,
         last_packet: now_us(),
         last_look: now_us(),
         time: 0,
@@ -366,11 +393,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Re
         // SAFETY: a text that ends in 0, in the memory of the port.
         Err(text(unsafe { core::ffi::CStr::from_ptr(error.cast()) }.to_bytes()))
     };
-    let held = state.held;
     // SAFETY: nobody has it now. Turns the sound off.
     unsafe { *(&raw mut RUNNING) = None };
-    if held {
-        wheel::start(); // the main loop stops it again if it has to
-    }
     result
 }
