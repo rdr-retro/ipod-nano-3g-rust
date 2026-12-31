@@ -72,6 +72,21 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Like shape(), with soft edges: `ink` gets quarters of a pixel. It is
+    /// asked 16 times for each one, so only for small things.
+    pub fn soft_shape(&mut self, r: Rect, color: u16, ink: impl Fn(i32, i32) -> bool) {
+        let (x0, x1, y0, y1) = self.visible(r);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (left, top) = (4 * (x - r.x), 4 * (y - r.y));
+                let part = (0..16).filter(|i| ink(left + i % 4, top + i / 4)).count() as u32;
+                if let Some(pixel) = self.pixels.get_mut((y * WIDTH + x) as usize) {
+                    *pixel = mix(*pixel, color, 2 * part);
+                }
+            }
+        }
+    }
+
     pub fn text(&mut self, text: &[u8], mut x: i32, y: i32, color: u16) {
         for &c in text {
             let glyph = font::glyph(c);

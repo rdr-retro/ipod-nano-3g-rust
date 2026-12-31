@@ -502,7 +502,13 @@ impl State {
         }
         let Some(items) = self.page.items() else { return };
         match items[self.selected as usize] {
-            Item::Music => self.open(Page::Music),
+            Item::Music => {
+                // The list opens on the song that is playing.
+                if let Some(song) = self.playing {
+                    self.songs.select(song as i32);
+                }
+                self.open(Page::Music);
+            }
             Item::Files => self.open(Page::Files),
             Item::Ports => self.open(Page::Ports),
             Item::Settings => self.open(Page::Settings),
@@ -630,6 +636,8 @@ const TIME: Rect = rect(0, 145, 320, 38);
 const HINT: Rect = rect(0, 195, 320, font::HEIGHT);
 /// How the sound is doing, to find faults.
 const HEALTH: Rect = rect(0, 220, 320, font::HEIGHT);
+/// A song is playing, or waiting.
+const PLAYING: Rect = rect(8, 4, 11, 12);
 const HEADPHONES: Rect = rect(264, 4, 15, 12);
 const USB: Rect = rect(240, 4, 17, 11);
 /// Both of them.
@@ -637,8 +645,8 @@ const SIGNS: Rect = rect(240, 0, 39, BAR_HEIGHT);
 
 /// What has to be redrawn at once to go from `old` to `new`. In the lists,
 /// PICTURE has to be redrawn as well when the selection changes.
-pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
-    let mut out = [None; 8];
+pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
+    let mut out = [None; 9];
     if old.page != new.page {
         out[0] = Some(SCREEN);
         return out;
@@ -672,6 +680,13 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
     if new.page == Page::About && old.asleep != new.asleep {
         out[3] = Some(line(4));
         out[5] = Some(line(BATTERY_LINE));
+    }
+    let playing = |s: &State| (s.playing.is_some(), s.paused);
+    if playing(old) != playing(new) {
+        out[8] = Some(PLAYING);
+    }
+    if new.page == Page::Music && (old.playing, old.paused) != (new.playing, new.paused) {
+        out[0] = Some(SCREEN); // the sign is in another row
     }
     if (old.headphones, old.usb) != (new.headphones, new.usb) {
         out[4] = Some(SIGNS);
@@ -723,7 +738,7 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
     c.fill(rect(0, BAR_HEIGHT, 320, 240 - BAR_HEIGHT), WHITE);
     match s.page {
         Page::Main | Page::Settings => list(s, c),
-        Page::Music => songs(&s.songs, rows, c),
+        Page::Music => songs(s, rows, c),
         Page::Song => song(s, &rows.songs[s.songs.selected - s.songs.first], c),
         Page::Files => files(&s.files.list, rows, c),
         Page::Ports => ports(s, c),
@@ -737,6 +752,14 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
     }
 }
 
+/// A triangle, or two bars, in the size of PLAYING.
+fn play_sign(r: Rect, paused: bool, ink: u16, c: &mut Canvas) {
+    // In quarters of a pixel
+    c.soft_shape(r, ink, |x, y| {
+        if paused { x % 24 < 14 && x < 38 } else { 24 * x <= 43 * (24 - (y - 24).abs()) }
+    });
+}
+
 fn bar(s: &State, c: &mut Canvas) {
     c.gradient(rect(0, 0, 320, BAR_HEIGHT - 1), [250, 250, 252], [186, 190, 198], 13);
     c.fill(rect(0, BAR_HEIGHT - 1, 320, 1), LINE);
@@ -746,6 +769,9 @@ fn bar(s: &State, c: &mut Canvas) {
     };
     c.centred(title, 2, BLACK);
     battery(s.battery, c);
+    if s.playing.is_some() {
+        play_sign(PLAYING, s.paused, DARK, c);
+    }
     if s.usb {
         // A line with an arrow, and two branches.
         c.shape(USB, DARK, |x, y| {
@@ -814,14 +840,21 @@ fn at_right(text: &[u8], r: Rect, ink: u16, c: &mut Canvas) {
     c.text(text, r.w - TEXT_LEFT - font::width(text), r.y + 3, ink);
 }
 
-fn songs(list: &List, rows: &Rows, c: &mut Canvas) {
+fn songs(s: &State, rows: &Rows, c: &mut Canvas) {
+    let list = &s.songs;
     if list.total == 0 && !list.stale && list.error.is_none() {
         c.centred(b"No hay canciones", 105, BLACK);
         return c.centred(b"Copia archivos MP3 desde el ordenador", 130, GREY);
     }
     long_list(list, c, |i, r, ink, soft, c| {
         let song = &rows.songs[i];
-        c.text(cut(title(song), 190), TEXT_LEFT, r.y + 3, ink);
+        let mut left = TEXT_LEFT;
+        if s.playing == Some(list.first + i) {
+            let sign = Rect { x: left, y: r.y + 5, ..PLAYING };
+            play_sign(sign, s.paused, if ink == WHITE { WHITE } else { BLUE }, c);
+            left += 17;
+        }
+        c.text(cut(title(song), 198 - left), left, r.y + 3, ink);
         at_right(cut(song.artist.get(), 105), r, soft, c);
     });
 }
