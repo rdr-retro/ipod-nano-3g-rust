@@ -78,12 +78,9 @@ fn show(state: &State, rows: &Rows) {
 /// time, and only then.
 #[inline(never)] // keeps the stack of main() small
 fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mounted, u32>>) {
-    let folder = state.files.folder;
-    let page = state.page;
     let Some(list) = state.long_list() else { return };
     list.loaded(match storage.get_or_insert_with(Storage::mount) {
-        Ok(mounted) if page != ui::Page::Files => mounted.songs(list.first, &mut rows.songs),
-        Ok(mounted) => mounted.files(folder, list.first, &mut rows.files),
+        Ok(mounted) => mounted.songs(list.first, &mut rows.songs),
         Err(code) => Err(*code),
     });
 }
@@ -237,7 +234,7 @@ extern "C" fn main() -> ! {
         // Handle everything that is waiting, then draw only the final state.
         while let Some(raw) = queue.pop() {
             last_packet = now_us();
-            if state.packet(raw, &rows) {
+            if state.packet(raw) {
                 last_packet_in = now_us();
                 last_touch = now_us();
             }

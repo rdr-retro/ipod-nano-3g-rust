@@ -4,7 +4,6 @@
 
 use crate::battery::Battery;
 use crate::canvas::{Canvas, Rgb};
-use crate::fat::Entry;
 use crate::font;
 use crate::songs::Song;
 use crate::update::Found;
@@ -30,7 +29,6 @@ pub enum Page {
     Settings,
     Music,
     Song,
-    Files,
     Ports,
     Brightness,
     Update,
@@ -51,7 +49,6 @@ pub enum Update {
 #[derive(Clone, Copy, PartialEq)]
 enum Item {
     Music,
-    Files,
     Ports,
     Settings,
     Brightness,
@@ -63,7 +60,7 @@ enum Item {
     About,
 }
 
-static MAIN: [Item; 5] = [Item::Music, Item::Files, Item::Ports, Item::Settings, Item::TurnOff];
+static MAIN: [Item; 4] = [Item::Music, Item::Ports, Item::Settings, Item::TurnOff];
 static SETTINGS: [Item; 6] = [Item::Brightness, Item::Light, Item::Off, Item::Wheel, Item::Update, Item::About];
 
 /// Choices of Item::Light, and the same in microseconds (0 = never).
@@ -85,7 +82,6 @@ impl Item {
     fn name(self) -> &'static [u8] {
         match self {
             Item::Music => b"M\xFAsica",
-            Item::Files => b"Archivos",
             Item::Ports => b"Ports",
             Item::Settings => b"Ajustes",
             Item::Brightness => b"Brillo",
@@ -123,7 +119,6 @@ impl Page {
             Page::Settings => Item::Settings.name(),
             Page::Music => Item::Music.name(),
             Page::Song => b"Canci\xF3n",
-            Page::Files => Item::Files.name(),
             Page::Ports => Item::Ports.name(),
             Page::Brightness => Item::Brightness.name(),
             Page::Update => Item::Update.name(),
@@ -134,17 +129,15 @@ impl Page {
 
 /// Rows of the lists that fill the screen.
 pub const ROWS: usize = 10;
-const MAX_DEPTH: usize = 5;
 
 /// What those lists show now. main.rs fills it in from the storage. It is
 /// apart from State because that one is copied all the time.
 pub struct Rows {
-    pub files: [Entry; ROWS],
     pub songs: [Song; ROWS],
 }
 
 impl Rows {
-    pub const EMPTY: Rows = Rows { files: [Entry::EMPTY; ROWS], songs: [Song::EMPTY; ROWS] };
+    pub const EMPTY: Rows = Rows { songs: [Song::EMPTY; ROWS] };
 }
 
 /// A list that can be longer than the screen.
@@ -204,52 +197,11 @@ impl List {
     }
 }
 
-/// The file browser.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Files {
-    pub list: List,
-    /// Folder being shown, `None` for the root.
-    pub folder: Option<Entry>,
-    /// Folders above this one, with their selected entries.
-    above: [(Option<Entry>, usize); MAX_DEPTH],
-    depth: usize,
-}
-
-impl Files {
-    const fn new() -> Self {
-        Files { list: List::new(0), folder: None, above: [(None, 0); MAX_DEPTH], depth: 0 }
-    }
-
-    fn enter(&mut self, rows: &Rows) {
-        let Some(row) = self.list.chosen() else { return };
-        let entry = rows.files[row];
-        if entry.folder && self.depth < MAX_DEPTH {
-            self.above[self.depth] = (self.folder, self.list.selected);
-            self.depth += 1;
-            self.folder = Some(entry);
-            self.list = List::new(0);
-        }
-    }
-
-    /// Goes to the folder above. False if there is none.
-    fn leave(&mut self) -> bool {
-        if self.depth == 0 {
-            return false;
-        }
-        self.depth -= 1;
-        let (folder, selected) = self.above[self.depth];
-        self.folder = folder;
-        self.list = List::new(selected);
-        true
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub struct State {
     pub page: Page,
     /// Selected item of the current list.
     pub selected: i32,
-    pub files: Files,
     pub songs: List,
     /// Selected item of the main menu, to come back to it.
     main_selected: i32,
@@ -303,7 +255,6 @@ impl State {
         State {
             page: Page::Main,
             selected: 0,
-            files: Files::new(),
             songs: List::new(0),
             main_selected: 0,
             brightness: 16,
@@ -396,7 +347,7 @@ impl State {
     }
 
     /// Handles a packet from the wheel. Returns whether the user did something.
-    pub fn packet(&mut self, raw: u32, rows: &Rows) -> bool {
+    pub fn packet(&mut self, raw: u32) -> bool {
         let (buttons, finger) = match wheel::decode(raw) {
             Some(Event::Change(buttons, finger)) => (buttons, finger),
             Some(Event::Answer(buttons)) => (buttons, self.finger),
@@ -421,9 +372,7 @@ impl State {
         }
         // `>>` enters too: a press of the centre can be taken for it.
         if pressed.has(Buttons::MENU) {
-            if self.page != Page::Files || !self.files.leave() {
-                self.open(self.page.parent());
-            }
+            self.open(self.page.parent());
         } else if pressed.has(Buttons::PLAY) {
             self.paused = !self.paused && self.playing.is_some();
         } else if self.page == Page::Song && pressed.has(Buttons::RIGHT) {
@@ -431,7 +380,7 @@ impl State {
         } else if self.page == Page::Song && pressed.has(Buttons::LEFT) {
             self.skip(-1);
         } else if pressed.has(Buttons::SELECT | Buttons::RIGHT) {
-            self.enter(rows);
+            self.enter();
         }
         active
     }
@@ -470,9 +419,8 @@ impl State {
         }
     }
 
-    fn enter(&mut self, rows: &Rows) {
+    fn enter(&mut self) {
         match self.page {
-            Page::Files => self.files.enter(rows),
             Page::Ports if matches!(self.ports, Some(Ok(ports)) if ports[self.port as usize].is_some()) => self.launch = Some(self.port as usize),
             Page::Music if self.songs.chosen().is_some() => {
                 self.open(Page::Song);
@@ -495,7 +443,6 @@ impl State {
                 }
                 self.open(Page::Music);
             }
-            Item::Files => self.open(Page::Files),
             Item::Ports => self.open(Page::Ports),
             Item::Settings => self.open(Page::Settings),
             Item::Brightness => self.open(Page::Brightness),
@@ -557,7 +504,6 @@ impl State {
     pub fn refresh(&mut self) {
         self.playing = None;
         self.play_error = None;
-        self.files = Files::new();
         self.songs = List::new(0);
         self.ports = None;
         self.launch = None;
@@ -572,7 +518,6 @@ impl State {
     /// The list of this page, if it is of those that fill the screen.
     pub fn long_list(&mut self) -> Option<&mut List> {
         match self.page {
-            Page::Files => Some(&mut self.files.list),
             Page::Music | Page::Song => Some(&mut self.songs),
             _ => None,
         }
@@ -639,12 +584,8 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
         return out;
     }
     match new.page {
-        Page::Files => out[..2].copy_from_slice(&old.files.list.changes(&new.files.list)),
         Page::Music => out[..2].copy_from_slice(&old.songs.changes(&new.songs)),
         _ => {}
-    }
-    if new.page == Page::Files && old.files.folder != new.files.folder {
-        out[0] = Some(SCREEN);
     }
     if old.selected != new.selected {
         out[0] = Some(row(old.selected));
@@ -722,7 +663,6 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
         Page::Main | Page::Settings => list(s, c),
         Page::Music => songs(s, rows, c),
         Page::Song => song(s, &rows.songs[s.songs.selected - s.songs.first], c),
-        Page::Files => files(&s.files.list, rows, c),
         Page::Ports => ports(s, c),
         Page::Brightness => {
             c.centred(b"Gira la rueda", 100, BLACK);
@@ -744,11 +684,7 @@ fn play_sign(r: Rect, paused: bool, ink: u16, c: &mut Canvas) {
 fn bar(s: &State, c: &mut Canvas) {
     c.gradient(rect(0, 0, 320, BAR_HEIGHT - 1), [250, 250, 252], [186, 190, 198], 13);
     c.fill(rect(0, BAR_HEIGHT - 1, 320, 1), LINE);
-    let title = match &s.files.folder {
-        Some(folder) if s.page == Page::Files => cut(folder.name(), 220),
-        _ => s.page.title(),
-    };
-    c.centred(title, 2, BLACK);
+    c.centred(s.page.title(), 2, BLACK);
     battery(s.battery, c);
     if s.playing.is_some() {
         play_sign(PLAYING, s.paused, DARK, c);
@@ -885,30 +821,6 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
     c.centred(hint.bytes(), HINT.y, GREY);
 }
 
-fn files(list: &List, rows: &Rows, c: &mut Canvas) {
-    long_list(list, c, |i, r, ink, soft, c| {
-        let entry = &rows.files[i];
-        let mut right = Text::new();
-        match entry.size {
-            _ if entry.folder => right.push(b">"),
-            size @ 0..1024 => {
-                right.number(size);
-                right.push(b" B");
-            }
-            size @ 1024..0x10_0000 => {
-                right.number(size >> 10);
-                right.push(b" KB");
-            }
-            size => {
-                right.number(size >> 20);
-                right.push(b" MB");
-            }
-        }
-        c.text(cut(entry.name(), 230), TEXT_LEFT, r.y + 3, ink);
-        at_right(right.bytes(), r, soft, c);
-    });
-}
-
 /// Name of a port or its message, without what fills it up.
 fn trimmed(name: &Name) -> &[u8] {
     &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())]
@@ -962,7 +874,6 @@ fn cut(text: &[u8], width: i32) -> &[u8] {
 fn picture(item: Item, c: &mut Canvas) {
     let color = match item {
         Item::Music => 0xCA50,
-        Item::Files => 0xD3C8,
         Item::Ports => 0x8258,
         Item::Settings => 0x7C32,
         Item::Brightness => 0xF4C5,
@@ -992,12 +903,6 @@ fn picture(item: Item, c: &mut Canvas) {
                 let stem = (-20..=-15).contains(&x) && y <= 34 || (34..=39).contains(&x) && y <= 26;
                 let beam = (-20..=39).contains(&x) && y < top + 14;
                 head(-29, 34) || head(25, 26) || y >= top && (stem || beam)
-            }
-            Item::Files => {
-                // A folder: tab, gap and body.
-                let tab = (-48..=-8).contains(&x) && (-36..=-24).contains(&y);
-                let back = (-48..=48).contains(&x) && (-28..=-20).contains(&y);
-                tab || back || (-48..=48).contains(&x) && (-15..=36).contains(&y)
             }
             Item::Ports => {
                 // A gamepad: body, with a cross and two buttons cut out.

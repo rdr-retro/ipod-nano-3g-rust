@@ -7,7 +7,6 @@
   - Main menu split in two: list on the left, picture on the right.
   - Settings: brightness, light timeout, wheel speed, about. Kept in `AJUSTES.N3G`,
     and what each port saves in `Ports/NAME.SAV`. Working on hardware.
-  - Files: browses the internal memory. Working on hardware.
   - USB disk that can be written from the computer. Working on hardware.
   - Turns off: from the menu, holding PLAY, or alone. Working on hardware.
   - Power: the processor stops when there is nothing to do, and the panel when the light is
