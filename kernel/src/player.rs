@@ -38,10 +38,6 @@ pub struct Player {
     /// Places of the file to go back to: samples before them and position.
     /// One each second or so, for longer than any output can hold.
     marks: [(u32, u32); 8],
-    /// Pieces that could not be decoded.
-    pub damaged: u32,
-    /// Late sound in outputs that are closed.
-    late: u32,
     /// There is nothing more to decode.
     ended: bool,
     /// The silence after the end has been written.
@@ -78,8 +74,6 @@ impl Player {
             rate: 44100,
             samples: 0,
             marks: [(0, position); 8],
-            damaged: 0,
-            late: 0,
             ended: false,
             closed: false,
         })
@@ -95,21 +89,11 @@ impl Player {
         self.heard() / self.rate
     }
 
-    /// Times that the sound was not ready when it was needed.
-    pub fn late(&self) -> u32 {
-        self.late + self.output.as_ref().map_or(0, |output| output.late())
-    }
-
     pub fn set_volume(&mut self, volume: i32) {
         self.volume = volume;
         if let Some(output) = &mut self.output {
             output.set_volume(volume);
         }
-    }
-
-    /// Answers of the sound controller that made no sense.
-    pub fn doubts(&self) -> u32 {
-        self.output.as_ref().map_or(0, |output| output.doubts())
     }
 
     /// Changes between the headphones and the buzzer.
@@ -124,7 +108,6 @@ impl Player {
             self.marks = [(samples, position); 8];
             work.decoder.reset();
         }
-        self.late = self.late();
         self.headphones = headphones;
         self.output = None; // work() starts the other one
     }
@@ -175,7 +158,7 @@ impl Player {
                 // There was a whole frame if there were any left.
                 Decoded::NeedsMore if used == 0 || self.start >= self.end => self.ended = true,
                 Decoded::NeedsMore => {}
-                Decoded::Nothing => self.damaged += 1,
+                Decoded::Nothing => {} // a damaged piece
                 Decoded::Failed => self.ended = true,
             }
         }

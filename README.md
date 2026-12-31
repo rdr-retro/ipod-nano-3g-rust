@@ -150,36 +150,34 @@ Hardware setup follows Rockbox (GPLv2 or later). Things that matter:
 - The position of the DMA controller cannot be trusted while it changes of block. Believing
   it made the music go back or lose seconds, more often the more it was asked. `audio.rs`
   compares each answer with the clock and ignores those that do not agree.
-- The grey line at the bottom of the page of a song is for finding faults: A = times without
-  sound to play, B = % of the time decoding, C = longest pause in milliseconds, D = pieces
-  that could not be decoded, E = 1 at 216 MHz, F = answers of the DMA controller ignored.
 - Internal memory: only the 4 GB unit with four Hynix `A514D3AD` chips is supported; any
-  other one gives an error. There are no program or erase commands in the code. If the disk
-  was not closed cleanly (usual after a forced reset), the tables are rebuilt in memory only.
-- Errors shown by Music and Files: 1 = the chip did not answer or data beyond correction, 2 = page of
-  another place, 3 = out of range, 4 = no database, 107 = database not understood, 50 = no answer
-  from the sound chip, 51 = not an MP3, 10 to 13 = no bad-block table in that bank, 100 or more = bad context or no
-  FAT32 partition, 0 or a big number = ID of an unknown chip.
+  other one gives an error. The driver and the translation layer are Rockbox's, in C
+  (`kernel/whimory/`). If the disk was not closed cleanly (usual after a forced reset), mounting
+  it repairs the tables, and that writes, except in builds without `WRITE=1`.
+- Error numbers: 3 = out of range, 4 = not found, 20 = `Sistema.n3g` is damaged, 29 = build that
+  cannot write, 31 to 35 = `nor::Fault`, 50 = no answer from the sound chip, 51 = not an MP3,
+  100 or more = disk not understood, 1000 or more = the memory cannot be mounted, 2000 or more =
+  error of the translation layer; a very big one is the ID of an unknown chip.
 - The battery is read every 5 seconds: green, red at 20% or less, a bolt while charging,
   empty if it cannot be read.
 
 If something fails, the backlight flashes in groups: 2 = LCD not answering, 3 = unknown
-panel, 4 = panel init failed, 5 = drawing failed, 6 = Rust panic.
+panel, 4 = panel init failed, 5 = drawing failed, 6 = Rust panic, 7 = the
+tables of the internal memory could not be written.
 
 ## USB disk
 
 With the cable in a computer, the iPod shows up as a USB disk (mass storage, SCSI, bulk-only) in
-Linux, macOS and Windows, with no drivers. **Read only**: orders to write are refused and the
-disk says that it is protected. The computer sees only the partition with the music, as with
-Apple's system. `kernel/src/usb.rs` drives the DesignWare controller and `disk.rs` is the disk;
+Linux (macOS and Windows should work too, but have not been tried), with no drivers. Builds
+without `WRITE=1` say that the disk is protected. The computer sees only the FAT32 partition. `kernel/src/usb.rs` drives the DesignWare controller and `disk.rs` is the disk;
 it goes away while a port runs. It uses the test ID 1209:0001 of pid.codes.
 
-The bootrom refuses images of more than 128 KB (`unexpected idle, err: 3`); `linker.ld` checks it.
+The bootrom refuses images of more than 128 KB (`unexpected idle, err: 3`); `tools/squeeze.py` checks it.
 
 ## Ports
 
 The menu **Ports** runs programs that are not part of the system: files `*.port` in the folder
-`Ports` of the iPod's disk (copied from Apple's own disk mode; our system only reads). Each one
+`Ports` of the iPod's disk (copied from a computer). Each one
 is loaded to `0x08400000`, checked (CRC-32), copied to `0x08C00000` and started with a table of
 functions for the screen, the wheel, the sound and the time (`kernel/src/port.rs`,
 `tools/port/port.h`). It has 15 MB of memory for itself.
@@ -195,7 +193,7 @@ you need your own copy of its APK, unpacked and decompiled with jadx.
 
 Controls: the finger on the wheel walks in that direction, the centre button changes of
 character, MENU or PLAY pause, MENU for 3 seconds leaves. In menus, turn and press. Saved games
-last until the iPod is restarted. Working on hardware.
+go to `Ports/NAME.SAV` (not seen on hardware yet). The game works on hardware.
 
 ## Build
 

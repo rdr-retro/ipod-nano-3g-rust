@@ -51,7 +51,6 @@ pub struct Buzzer {
     /// The slow part of the sound, which the buzzer cannot follow.
     low: i32,
     paused: bool,
-    pub late: u32,
 }
 
 const MARGIN: u32 = 512;
@@ -108,7 +107,6 @@ impl Buzzer {
             volume,
             low: 0,
             paused: false,
-            late: 0,
         }
     }
 
@@ -122,7 +120,6 @@ impl Buzzer {
         if self.pending < 0 {
             self.write = (play + MARGIN) % RING_SIZE;
             self.pending = MARGIN as i32;
-            self.late += 1;
         }
     }
 

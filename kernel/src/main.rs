@@ -168,9 +168,6 @@ extern "C" fn main() -> ! {
     let mut last_play = now_us(); // without the PLAY button down
     let mut last_idle = now_us(); // without music or cable
     let mut empty = 0;
-    let (mut measured, mut busy) = (now_us(), 0);
-    let (mut last_work, mut gap, mut damaged, mut doubts) = (None, 0, 0, 0);
-    state.fast = hw::fast();
     let since = |start: u32| now_us().wrapping_sub(start);
     static mut WORK: Work = Work::new();
     // SAFETY: main() runs once and nobody else uses it.
@@ -249,17 +246,7 @@ extern "C" fn main() -> ! {
         }
 
         if let (Some(song), Some(Ok(memory)), false) = (&mut player, &mut storage, state.paused) {
-            let late = song.late();
-            let begin = now_us();
-            if let Some(last) = last_work {
-                gap = begin.wrapping_sub(last).max(gap);
-            }
             let result = song.work(work, memory);
-            busy += since(begin);
-            last_work = Some(now_us());
-            damaged = song.damaged;
-            doubts = song.doubts();
-            state.late += song.late() - late;
             match result {
                 Ok(true) => state.seconds = song.seconds(),
                 Ok(false) => {
@@ -275,8 +262,6 @@ extern "C" fn main() -> ! {
         }
         if old.starts != state.starts {
             player = None; // silence before opening the next one
-            last_work = None;
-            (state.gap, gap) = (0, 0);
             if let (Some(index), Some(Ok(memory))) = (state.playing, &mut storage) {
                 let file = memory.open_song(index);
                 match file.and_then(|file| Player::new(file, state.headphones, state.volume, work, memory)) {
@@ -294,7 +279,6 @@ extern "C" fn main() -> ! {
         if let Some(song) = &mut player {
             if old.paused != state.paused {
                 song.pause(state.paused);
-                last_work = None;
             }
             if old.headphones != state.headphones {
                 song.plug(state.headphones, work);
@@ -302,17 +286,6 @@ extern "C" fn main() -> ! {
             if old.volume != state.volume {
                 song.set_volume(state.volume);
             }
-        }
-
-        let elapsed = since(measured);
-        if elapsed > 2_000_000 {
-            state.load = busy / (elapsed / 100);
-            (measured, busy) = (now_us(), 0);
-            // The longest one of the song, and apart from the rest: it draws.
-            state.gap = state.gap.max(gap / 1000);
-            state.damaged = damaged;
-            state.doubts = doubts;
-            gap = 0;
         }
 
         // If the files have just changed, the program may be somewhere else.

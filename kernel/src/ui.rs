@@ -274,17 +274,6 @@ pub struct State {
     pub paused: bool,
     /// Seconds played.
     pub seconds: u32,
-    /// Times that the sound was late, since the start.
-    pub late: u32,
-    /// Part of the time spent decoding, in percent.
-    pub load: u32,
-    /// Longest time without attending to the sound, in milliseconds.
-    pub gap: u32,
-    /// Pieces of the song that could not be decoded.
-    pub damaged: u32,
-    pub fast: bool,
-    /// Answers of the sound controller that made no sense.
-    pub doubts: u32,
     /// Why it could not play.
     pub play_error: Option<u32>,
     pub volume: i32,
@@ -331,12 +320,6 @@ impl State {
             starts: 0,
             paused: false,
             seconds: 0,
-            late: 0,
-            load: 0,
-            gap: 0,
-            damaged: 0,
-            fast: false,
-            doubts: 0,
             play_error: None,
             volume: 12, // soft
             ports: None,
@@ -640,8 +623,6 @@ const SAVED_ROW: usize = 8;
 /// In the page of a song: time and progress, then the state below.
 const TIME: Rect = rect(0, 145, 320, 38);
 const HINT: Rect = rect(0, 195, 320, font::HEIGHT);
-/// How the sound is doing, to find faults.
-const HEALTH: Rect = rect(0, 220, 320, font::HEIGHT);
 /// A song is playing, or waiting.
 const PLAYING: Rect = rect(8, 4, 11, 12);
 const HEADPHONES: Rect = rect(264, 4, 15, 12);
@@ -714,10 +695,6 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
         let hint = |s: &State| (s.headphones, s.playing, s.paused, s.volume, s.play_error);
         if hint(old) != hint(new) {
             out[6] = Some(HINT);
-        }
-        let health = |s: &State| (s.late, s.load, s.gap, s.damaged, s.doubts);
-        if health(old) != health(new) {
-            out[2] = Some(HEALTH);
         }
     }
     out
@@ -906,20 +883,6 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
         hint.number(s.volume as u32);
     }
     c.centred(hint.bytes(), HINT.y, GREY);
-
-    let mut health = Text::new();
-    for (label, value) in [
-        (&b"A"[..], s.late),
-        (b" B", s.load),
-        (b" C", s.gap),
-        (b" D", s.damaged),
-        (b" E", s.fast as u32),
-        (b" F", s.doubts),
-    ] {
-        health.push(label);
-        health.number(value);
-    }
-    c.centred(health.bytes(), HEALTH.y, GREY);
 }
 
 fn files(list: &List, rows: &Rows, c: &mut Canvas) {

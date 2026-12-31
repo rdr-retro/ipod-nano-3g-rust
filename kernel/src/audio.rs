@@ -97,21 +97,6 @@ impl Output {
         }
     }
 
-    /// Times that the sound was not ready when it was needed.
-    pub fn late(&self) -> u32 {
-        match self {
-            Output::Headphones(output) => output.late,
-            Output::Buzzer(output) => output.late,
-        }
-    }
-
-    pub fn doubts(&self) -> u32 {
-        match self {
-            Output::Headphones(output) => output.doubts,
-            Output::Buzzer(_) => 0,
-        }
-    }
-
     /// Pairs of samples that can be written now.
     pub fn free(&mut self) -> u32 {
         match self {
@@ -159,13 +144,10 @@ pub struct Headphones {
     /// Where the DMA controller was the last time.
     play: u32,
     paused: bool,
-    late: u32,
     /// When `play` was read, and how long the whole ring lasts.
     time: u32,
     ring_ms: u32,
     rate: u32,
-    /// Answers of the controller that were not believed.
-    doubts: u32,
 }
 
 impl Headphones {
@@ -186,11 +168,9 @@ impl Headphones {
             pending: MARGIN as i32,
             play: 0,
             paused: false,
-            late: 0,
             time: now_us(),
             ring_ms: RING_SIZE / 4 * 1000 / rate,
             rate,
-            doubts: 0,
         };
         codec_init(rate)?;
         set_volume(volume)?;
@@ -235,7 +215,6 @@ impl Headphones {
                 let played = (position() + RING_SIZE - self.play) % RING_SIZE;
                 (played.abs_diff(expected) < 2048).then_some(played)
             }) else {
-                self.doubts += 1;
                 return;
             };
             played = good;
@@ -252,7 +231,6 @@ impl Headphones {
             // Late: go on a bit after the point being played.
             self.write = (self.play + MARGIN) % RING_SIZE;
             self.pending = MARGIN as i32;
-            self.late += 1;
         }
     }
 
