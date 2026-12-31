@@ -7,8 +7,6 @@ pub const WIDTH: i32 = 320;
 pub const HEIGHT: i32 = 240;
 pub const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 
-pub type Rgb = [i32; 3];
-
 /// `part` / 32 of `b` over `a`. The three colours are worked out at once.
 fn mix(a: u16, b: u16, part: u32) -> u16 {
     let apart = |c: u16| (c as u32 | (c as u32) << 16) & 0x07E0_F81F;
@@ -46,16 +44,6 @@ impl<'a> Canvas<'a> {
         let (x0, x1, y0, y1) = self.visible(r);
         for y in y0..y1 {
             self.row(x0, x1, y, color);
-        }
-    }
-
-    /// Vertical gradient. `step` = 256 / height.
-    pub fn gradient(&mut self, r: Rect, a: Rgb, b: Rgb, step: i32) {
-        let (x0, x1, y0, y1) = self.visible(r);
-        for y in y0..y1 {
-            let t = (y - r.y) * step;
-            let mix = |i: usize| (a[i] + ((b[i] - a[i]) * t >> 8)) as u16;
-            self.row(x0, x1, y, mix(0) >> 3 << 11 | mix(1) >> 2 << 5 | mix(2) >> 3);
         }
     }
 

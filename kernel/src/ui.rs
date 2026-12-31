@@ -3,7 +3,7 @@
 //! Texts are Latin-1, like the font.
 
 use crate::battery::Battery;
-use crate::canvas::{Canvas, Rgb};
+use crate::canvas::Canvas;
 use crate::font;
 use crate::songs::Song;
 use crate::update::Found;
@@ -643,29 +643,22 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
 
 // ---- Drawing ----
 
-const BLACK: u16 = 0x0000;
-const WHITE: u16 = 0xFFFF;
-const GREEN: u16 = 0x3666;
-const RED: u16 = 0xF9C6;
-const DARK: u16 = 0x4208;
-const LINE: u16 = 0x8C71;
-const BLUE: u16 = 0x3C3D;
-const TRACK: u16 = 0xD69A;
-const GREY: u16 = 0x7BEF;
-/// Background of the selected row, from top to bottom.
-const SELECTED: (Rgb, Rgb) = ([106, 178, 240], [32, 104, 210]);
+/// The only two colours, like the screen of the first iPods. The edges of
+/// letters and drawings are a mix of them. The ports have all the colours.
+const INK: u16 = 0x29CF;
+const PAPER: u16 = 0xC6BD;
 
 /// Paints the part of the screen that the canvas allows.
 pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
     bar(s, c);
-    c.fill(rect(0, BAR_HEIGHT, 320, 240 - BAR_HEIGHT), WHITE);
+    c.fill(rect(0, BAR_HEIGHT, 320, 240 - BAR_HEIGHT), PAPER);
     match s.page {
         Page::Main | Page::Settings => list(s, c),
         Page::Music => songs(s, rows, c),
         Page::Song => song(s, &rows.songs[s.songs.selected - s.songs.first], c),
         Page::Ports => ports(s, c),
         Page::Brightness => {
-            c.centred(b"Gira la rueda", 100, BLACK);
+            c.centred(b"Gira la rueda", 100, INK);
             progress(SLIDER, s.brightness as u32, MAX_BRIGHTNESS as u32, c);
         }
         Page::Update => update(s, c),
@@ -682,16 +675,16 @@ fn play_sign(r: Rect, paused: bool, ink: u16, c: &mut Canvas) {
 }
 
 fn bar(s: &State, c: &mut Canvas) {
-    c.gradient(rect(0, 0, 320, BAR_HEIGHT - 1), [250, 250, 252], [186, 190, 198], 13);
-    c.fill(rect(0, BAR_HEIGHT - 1, 320, 1), LINE);
-    c.centred(s.page.title(), 2, BLACK);
+    c.fill(rect(0, 0, 320, BAR_HEIGHT - 1), PAPER);
+    c.fill(rect(0, BAR_HEIGHT - 1, 320, 1), INK);
+    c.centred(s.page.title(), 2, INK);
     battery(s.battery, c);
     if s.playing.is_some() {
-        play_sign(PLAYING, s.paused, DARK, c);
+        play_sign(PLAYING, s.paused, INK, c);
     }
     if s.usb {
         // A line with an arrow, and two branches.
-        c.shape(USB, DARK, |x, y| {
+        c.shape(USB, INK, |x, y| {
             let line = y == 5 && x <= 14 || (2..=3).contains(&(x - 11)) && (y - 5).abs() <= 16 - x - 1;
             let start = (x - 2) * (x - 2) + (y - 5) * (y - 5) <= 5;
             let up = x + y == 9 && y >= 1 && y <= 5 || y <= 1 && (8..=10).contains(&x);
@@ -701,7 +694,7 @@ fn bar(s: &State, c: &mut Canvas) {
     }
     if s.headphones {
         // A band and two pads.
-        c.shape(HEADPHONES, DARK, |x, y| {
+        c.shape(HEADPHONES, INK, |x, y| {
             let (x, y) = (x - 7, y - 7);
             let band = y <= 0 && (26..=52).contains(&(x * x + y * y));
             band || (1..=4).contains(&y) && (4..=7).contains(&x.abs())
@@ -713,9 +706,9 @@ fn list(s: &State, c: &mut Canvas) {
     for (i, &item) in s.page.items().unwrap_or(&[]).iter().enumerate() {
         let r = row(i as i32);
         let selected = i as i32 == s.selected;
-        let ink = if selected { WHITE } else { BLACK };
+        let ink = if selected { PAPER } else { INK };
         if selected {
-            c.gradient(r, SELECTED.0, SELECTED.1, 12);
+            c.fill(r, INK);
             picture(item, c);
         }
         c.text(item.name(), TEXT_LEFT, r.y + 3, ink);
@@ -729,37 +722,38 @@ fn failed(error: u32, c: &mut Canvas) {
     let mut text = Text::new();
     text.push(b"Error ");
     text.number(error);
-    c.centred(b"No puedo leer la memoria", 105, BLACK);
-    c.centred(text.bytes(), 130, BLACK);
+    c.centred(b"No puedo leer la memoria", 105, INK);
+    c.centred(text.bytes(), 130, INK);
 }
 
 /// Paints a list that fills the screen, or why it cannot. `row` gets the
-/// place in `rows` and on the screen, and the colours for the two texts.
-fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, u16, &mut Canvas)) {
+/// place in `rows` and on the screen, and the colour for the texts.
+fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, &mut Canvas)) {
     if let Some(error) = list.error {
         return failed(error, c);
     }
     if list.total == 0 {
-        return c.centred(if list.stale { b"Leyendo..." } else { b"Vac\xEDo" }, 115, BLACK);
+        return c.centred(if list.stale { b"Leyendo..." } else { b"Vac\xEDo" }, 115, INK);
     }
     for i in 0..ROWS.min(list.total - list.first) {
         let r = wide_row(i);
         if list.first + i == list.selected {
-            c.gradient(r, SELECTED.0, SELECTED.1, 12);
-            row(i, r, WHITE, WHITE, c);
+            c.fill(r, INK);
+            row(i, r, PAPER, c);
         } else {
-            row(i, r, BLACK, GREY, c);
+            row(i, r, INK, c);
         }
     }
 }
 
 /// A bar with round ends, filled up to `part` of `whole`.
 fn progress(r: Rect, part: u32, whole: u32, c: &mut Canvas) {
-    c.round_bar(r, TRACK);
+    c.round_bar(r, INK);
+    c.round_bar(rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), PAPER);
     let done = r.w as u32 * part.min(whole) / whole.max(1);
     if done > 0 {
         // Never narrower than its two ends
-        c.round_bar(Rect { w: (done as i32).max(r.h), ..r }, BLUE);
+        c.round_bar(Rect { w: (done as i32).max(r.h), ..r }, INK);
     }
 }
 
@@ -770,19 +764,19 @@ fn at_right(text: &[u8], r: Rect, ink: u16, c: &mut Canvas) {
 fn songs(s: &State, rows: &Rows, c: &mut Canvas) {
     let list = &s.songs;
     if list.total == 0 && !list.stale && list.error.is_none() {
-        c.centred(b"No hay canciones", 105, BLACK);
-        return c.centred(b"Copia archivos MP3 desde el ordenador", 130, GREY);
+        c.centred(b"No hay canciones", 105, INK);
+        return c.centred(b"Copia archivos MP3 desde el ordenador", 130, INK);
     }
-    long_list(list, c, |i, r, ink, soft, c| {
+    long_list(list, c, |i, r, ink, c| {
         let song = &rows.songs[i];
         let mut left = TEXT_LEFT;
         if s.playing == Some(list.first + i) {
             let sign = Rect { x: left, y: r.y + 5, ..PLAYING };
-            play_sign(sign, s.paused, if ink == WHITE { WHITE } else { BLUE }, c);
+            play_sign(sign, s.paused, ink, c);
             left += 17;
         }
         c.text(cut(title(song), 198 - left), left, r.y + 3, ink);
-        at_right(cut(song.artist.get(), 105), r, soft, c);
+        at_right(cut(song.artist.get(), 105), r, ink, c);
     });
 }
 
@@ -791,9 +785,9 @@ fn title(song: &Song) -> &[u8] {
 }
 
 fn song(s: &State, song: &Song, c: &mut Canvas) {
-    c.centred(cut(title(song), 300), 65, BLACK);
-    c.centred(cut(song.artist.get(), 300), 92, GREY);
-    c.centred(cut(song.album.get(), 300), 114, GREY);
+    c.centred(cut(title(song), 300), 65, INK);
+    c.centred(cut(song.artist.get(), 300), 92, INK);
+    c.centred(cut(song.album.get(), 300), 114, INK);
 
     let active = s.playing == Some(s.songs.selected);
     let mut time = Text::new();
@@ -802,7 +796,7 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
         time.push(b" / ");
     }
     time.time(song.seconds);
-    c.centred(time.bytes(), TIME.y, BLACK);
+    c.centred(time.bytes(), TIME.y, INK);
     if active {
         let bar = rect(40, TIME.y + 26, 240, 6);
         progress(bar, s.seconds, song.seconds, c);
@@ -818,7 +812,7 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
         hint.push(if s.headphones { b"Volumen " } else { b"Zumbador, volumen " });
         hint.number(s.volume as u32);
     }
-    c.centred(hint.bytes(), HINT.y, GREY);
+    c.centred(hint.bytes(), HINT.y, INK);
 }
 
 /// Name of a port or its message, without what fills it up.
@@ -828,11 +822,11 @@ fn trimmed(name: &Name) -> &[u8] {
 
 fn ports(s: &State, c: &mut Canvas) {
     let ports = match s.ports {
-        None => return c.centred(b"Leyendo...", 115, BLACK),
+        None => return c.centred(b"Leyendo...", 115, INK),
         Some(Err(error)) => return failed(error, c),
         Some(Ok([None, ..])) => {
-            c.centred(b"No hay ninguno", 105, BLACK);
-            return c.centred(b"Van en la carpeta Ports del iPod", 130, GREY);
+            c.centred(b"No hay ninguno", 105, INK);
+            return c.centred(b"Van en la carpeta Ports del iPod", 130, INK);
         }
         Some(Ok(ports)) => ports,
     };
@@ -840,9 +834,9 @@ fn ports(s: &State, c: &mut Canvas) {
         let r = wide_row(i);
         let selected = i as i32 == s.port;
         if selected {
-            c.gradient(r, SELECTED.0, SELECTED.1, 12);
+            c.fill(r, INK);
         }
-        let ink = if selected { WHITE } else { BLACK };
+        let ink = if selected { PAPER } else { INK };
         c.text(trimmed(name), TEXT_LEFT, r.y + 3, ink);
         at_right(b">", r, ink, c);
     }
@@ -854,12 +848,12 @@ fn ports(s: &State, c: &mut Canvas) {
             result.push(b" im\xE1genes por segundo");
         }
         Some(Err(text)) => {
-            c.centred(b"Se ha parado:", 170, BLACK);
+            c.centred(b"Se ha parado:", 170, INK);
             result.push(trimmed(&text));
         }
-        None => c.centred(b"MENU 3 segundos para salir", HINT.y, GREY),
+        None => c.centred(b"MENU 3 segundos para salir", HINT.y, INK),
     }
-    c.centred(result.bytes(), HINT.y, GREY);
+    c.centred(result.bytes(), HINT.y, INK);
 }
 
 /// The start of a text that fits in `width`.
@@ -872,20 +866,9 @@ fn cut(text: &[u8], width: i32) -> &[u8] {
 }
 
 fn picture(item: Item, c: &mut Canvas) {
-    let color = match item {
-        Item::Music => 0xCA50,
-        Item::Ports => 0x8258,
-        Item::Settings => 0x7C32,
-        Item::Brightness => 0xF4C5,
-        Item::Light => 0x6AD6,
-        Item::Wheel => 0x4530,
-        Item::Off | Item::TurnOff => 0xB228,
-        Item::About => 0x5438,
-        Item::Update => 0x4C96,
-    };
-    c.fill(PICTURE, color);
+    c.fill(PICTURE, INK);
     // The drawing, from its centre, in halves of a pixel.
-    c.half_shape(ICON, WHITE, |x, y| {
+    c.half_shape(ICON, PAPER, |x, y| {
         let (x, y) = (x - 56, y - 56);
         let d2 = x * x + y * y;
         // Eight arms, `n` pixels to each side of their axis.
@@ -955,8 +938,8 @@ const INSTALL: [&[u8]; 4] = if cfg!(feature = "format") {
 
 fn update(s: &State, c: &mut Canvas) {
     let mut lines = |above: &[u8], below: &[u8]| {
-        c.centred(above, 105, BLACK);
-        c.centred(below, 130, GREY);
+        c.centred(above, 105, INK);
+        c.centred(below, 130, INK);
     };
     match &s.update {
         Update::Unknown => lines(b"Comprobando...", b""),
@@ -966,7 +949,7 @@ fn update(s: &State, c: &mut Canvas) {
             lines(trimmed(name), b"Preparada");
             let text: &[u8] =
                 if s.enough_battery() { INSTALL[0] } else { b"Hace falta un 20 % de bater\xEDa" };
-            c.centred(text, HINT.y, BLACK);
+            c.centred(text, HINT.y, INK);
         }
         Update::Working => lines(INSTALL[1], INSTALL[2]),
         Update::Done => lines(INSTALL[3], b"El iPod se va a reiniciar"),
@@ -977,7 +960,7 @@ fn update(s: &State, c: &mut Canvas) {
             lines(b"No se puede instalar", text.bytes());
             // See nor::Fault: this is the only one that leaves nothing.
             if *code == 35 {
-                c.centred(b"NO LO APAGUES", HINT.y, RED);
+                c.centred(b"NO LO APAGUES", HINT.y, INK);
             }
         }
     }
@@ -987,7 +970,7 @@ fn update(s: &State, c: &mut Canvas) {
 fn about(s: &State, c: &mut Canvas) {
     let mut row = |i: usize, name: &[u8], value: &[u8], ink: u16| {
         let r = wide_row(i);
-        c.text(name, TEXT_LEFT, r.y + 3, BLACK);
+        c.text(name, TEXT_LEFT, r.y + 3, INK);
         at_right(value, r, ink, c);
     };
     let number = |n: u32, unit: &[u8]| {
@@ -996,25 +979,25 @@ fn about(s: &State, c: &mut Canvas) {
         text.push(unit);
         text
     };
-    row(0, b"Modelo", b"iPod nano 3G", GREY);
-    row(1, b"Versi\xF3n", env!("CARGO_PKG_VERSION").as_bytes(), GREY);
-    row(2, b"Sistema", number(s.size / 1000, b" KB").bytes(), GREY);
+    row(0, b"Modelo", b"iPod nano 3G", INK);
+    row(1, b"Versi\xF3n", env!("CARGO_PKG_VERSION").as_bytes(), INK);
+    row(2, b"Sistema", number(s.size / 1000, b" KB").bytes(), INK);
 
     let (total, free) = match s.space {
         None => (b"Contando..."[..].into(), b"Contando..."[..].into()),
         Some(Err(code)) => (number(code, b" (error)"), number(code, b" (error)")),
         Some(Ok((total, free))) => (room(total), room(free)),
     };
-    row(3, b"Capacidad", total.bytes(), GREY);
-    row(4, b"Libre", free.bytes(), GREY);
+    row(3, b"Capacidad", total.bytes(), INK);
+    row(4, b"Libre", free.bytes(), INK);
 
     let battery = s.battery.map(|level| number(level.percent as u32, b" %"));
-    row(BATTERY_ROW, b"Bater\xEDa", battery.as_ref().map_or(b"?", |text| text.bytes()), GREY);
-    row(ASLEEP_ROW, b"Procesador en reposo", number(s.asleep as u32, b" %").bytes(), GREY);
+    row(BATTERY_ROW, b"Bater\xEDa", battery.as_ref().map_or(b"?", |text| text.bytes()), INK);
+    row(ASLEEP_ROW, b"Procesador en reposo", number(s.asleep as u32, b" %").bytes(), INK);
     match s.saved {
-        None => row(SAVED_ROW, b"\xDAltimo guardado", b"Nada todav\xEDa", GREY),
-        Some(Ok(())) => row(SAVED_ROW, b"\xDAltimo guardado", b"Bien", GREY),
-        Some(Err(code)) => row(SAVED_ROW, b"\xDAltimo guardado", number(code, b" (error)").bytes(), RED),
+        None => row(SAVED_ROW, b"\xDAltimo guardado", b"Nada todav\xEDa", INK),
+        Some(Ok(())) => row(SAVED_ROW, b"\xDAltimo guardado", b"Bien", INK),
+        Some(Err(code)) => row(SAVED_ROW, b"\xDAltimo guardado", number(code, b" (error)").bytes(), INK),
     }
 
     // How full the disk is, and a line between the groups
@@ -1022,7 +1005,7 @@ fn about(s: &State, c: &mut Canvas) {
     let bar = rect(TEXT_LEFT, place.y + 5, 320 - 2 * TEXT_LEFT, 8);
     let (total, free) = s.space.and_then(Result::ok).unwrap_or((0, 0));
     progress(bar, total.saturating_sub(free) / 1024, total / 1024, c);
-    c.fill(rect(TEXT_LEFT, wide_row(3).y, bar.w, 1), TRACK);
+    c.fill(rect(TEXT_LEFT, wide_row(3).y, bar.w, 1), INK);
 }
 
 /// An amount of KB, in the units that disks are sold in.
@@ -1049,17 +1032,20 @@ static BOLT: [u8; 8] = [
 fn battery(battery: Option<Battery>, c: &mut Canvas) {
     let Rect { x, y, h, .. } = BATTERY;
     // Outline with rounded corners, terminal and inside.
-    c.fill(rect(x + 1, y, BODY - 2, h), DARK);
-    c.fill(rect(x, y + 1, BODY, h - 2), DARK);
-    c.fill(rect(x + BODY, y + 4, BATTERY.w - BODY, h - 8), DARK);
-    c.fill(rect(x + 1, y + 1, BODY - 2, h - 2), WHITE);
+    c.fill(rect(x + 1, y, BODY - 2, h), INK);
+    c.fill(rect(x, y + 1, BODY, h - 2), INK);
+    c.fill(rect(x + BODY, y + 4, BATTERY.w - BODY, h - 8), INK);
+    c.fill(rect(x + 1, y + 1, BODY - 2, h - 2), PAPER);
     let Some(Battery { percent, charging }) = battery else { return };
     // Always at least one pixel, so that it does not look unreadable.
     let level = (percent as i32 * FULL / 100).max(1);
-    let color = if percent <= 20 && !charging { RED } else { GREEN };
-    c.fill(rect(x + 2, y + 2, level, h - 4), color);
+    c.fill(rect(x + 2, y + 2, level, h - 4), INK);
     if charging {
-        c.shape(rect(x + 9, y + 2, 7, 8), BLACK, |x, y| BOLT[y as usize] >> (6 - x) & 1 != 0);
+        // Light over the full part, and dark over the empty one
+        let bolt = |x: i32, y: i32| BOLT[y as usize] >> (6 - x) & 1 != 0;
+        let place = rect(x + 9, y + 2, 7, 8);
+        c.shape(place, PAPER, |x, y| bolt(x, y) && x + 7 < level);
+        c.shape(place, INK, |x, y| bolt(x, y) && x + 7 >= level);
     }
 }
 
