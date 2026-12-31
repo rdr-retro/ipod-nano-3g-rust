@@ -91,12 +91,12 @@ fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mou
 const SETTINGS: &saved::Short = b"AJUSTES N3G";
 
 /// Writes the settings to the disk, if they are not the ones there.
-fn keep(state: &State, kept: &mut [u8; 8], storage: &mut Option<Result<Mounted, u32>>) {
+fn keep(state: &mut State, kept: &mut [u8; 8], storage: &mut Option<Result<Mounted, u32>>) {
     let settings = state.settings();
     if settings != *kept && let Some(Ok(memory)) = storage {
         // If it fails, it is not tried again until they change.
         *kept = settings;
-        let _ = memory.store(false, SETTINGS, &settings, &mut [0; 8]);
+        state.saved = Some(memory.store(false, SETTINGS, &settings, &mut [0; 8]));
     }
 }
 
@@ -209,7 +209,7 @@ extern "C" fn main() -> ! {
             next_record = seconds + 600;
             let flags = [(state.awake, history::LIGHT), (player.is_some() && !state.paused, history::MUSIC), (first_record, history::START)];
             let flags = flags.into_iter().filter(|flag| flag.0).fold(0, |all, flag| all | flag.1);
-            history.add(memory, seconds / 60, level, state.asleep, flags);
+            state.saved = Some(history.add(memory, seconds / 60, level, state.asleep, flags));
             first_record = false;
         }
         let old = state;
@@ -356,7 +356,7 @@ extern "C" fn main() -> ! {
             if let Some(Ok(memory)) = &mut storage && memory.settle(true) {
                 state.refresh();
             }
-            keep(&state, &mut kept, &mut storage);
+            keep(&mut state, &mut kept, &mut storage);
             if let Some(Ok(memory)) = &mut storage {
                 let _ = memory.finish();
             }
@@ -371,7 +371,7 @@ extern "C" fn main() -> ! {
         }
         // Not while a computer has the disk: it would not know of the change.
         if since(last_touch) > 3_000_000 && !cable {
-            keep(&state, &mut kept, &mut storage);
+            keep(&mut state, &mut kept, &mut storage);
         }
         if state.should_sleep(since(last_touch)) {
             state.awake = false;

@@ -297,6 +297,8 @@ pub struct State {
     pub port_result: Option<Result<u32, Name>>,
     /// Part of the last seconds that the processor was stopped, in percent.
     pub asleep: u8,
+    /// How the last thing written to the disk went, if there has been any.
+    pub saved: Option<Result<(), u32>>,
     /// Bytes taken by the whole system.
     size: u32,
     buttons: Buttons,
@@ -340,6 +342,7 @@ impl State {
             launch: None,
             port_result: None,
             asleep: 0,
+            saved: None,
             size,
             buttons: Buttons(0),
             finger: None,
@@ -662,6 +665,9 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
         if new.page == Page::About {
             out[3] = Some(line(BATTERY_LINE));
         }
+    }
+    if new.page == Page::About && old.saved != new.saved {
+        out[6] = Some(line(5));
     }
     if new.page == Page::About && old.asleep != new.asleep {
         out[3] = Some(line(4));
@@ -1092,6 +1098,17 @@ fn about(s: &State, c: &mut Canvas) {
     asleep.number(s.asleep as u32);
     asleep.push(b" %");
     c.centred(asleep.bytes(), line(4).y, BLACK);
+    let mut saved = Text::new();
+    saved.push(b"Guardado: ");
+    match s.saved {
+        None => saved.push(b"nada todav\xEDa"),
+        Some(Ok(())) => saved.push(b"bien"),
+        Some(Err(code)) => {
+            saved.push(b"error ");
+            saved.number(code);
+        }
+    }
+    c.centred(saved.bytes(), line(5).y, if matches!(s.saved, Some(Err(_))) { RED } else { BLACK });
 }
 
 /// Lightning bolt, 7 x 8, drawn over the battery while charging.

@@ -1,7 +1,7 @@
 //! How the battery goes, written every few minutes in the file BATERIA.N3G of
 //! the disk. tools/battery.py reads it.
 
-use crate::storage::Mounted;
+use crate::storage::{Code, Mounted};
 
 const FILE: &crate::saved::Short = b"BATERIA N3G";
 const SIZE: usize = 4096;
@@ -32,7 +32,7 @@ impl History {
     }
 
     /// `asleep`: part of the time that the processor was stopped, in percent.
-    pub fn add(&mut self, memory: &mut Mounted, minutes: u32, millivolts: u32, asleep: u8, flags: u8) {
+    pub fn add(&mut self, memory: &mut Mounted, minutes: u32, millivolts: u32, asleep: u8, flags: u8) -> Result<(), Code> {
         let count = u32::from_le_bytes([self.data[0], self.data[1], self.data[2], self.data[3]]);
         let at = (1 + count as usize % RECORDS) * RECORD;
         let record = &mut self.data[at..at + RECORD];
@@ -41,7 +41,6 @@ impl History {
         record[4] = asleep;
         record[5] = flags;
         self.data[..4].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
-        // If it fails there will be another one later.
-        let _ = memory.store_open(false, FILE, &self.data, &mut self.old);
+        memory.store_open(false, FILE, &self.data, &mut self.old)
     }
 }
