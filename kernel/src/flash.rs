@@ -74,6 +74,8 @@ pub struct Chips {
     next: u32,
     /// The clock of the controller can be stopped between uses.
     stops: bool,
+    /// Times that something had to be read again.
+    pub retries: u32,
 }
 
 fn check(result: i32) -> Result {
@@ -127,7 +129,7 @@ impl Chips {
         // SAFETY: called once, and nothing else uses the controller.
         match unsafe { nand_init() } {
             0 => {
-                let mut chips = Chips { next: u32::MAX, stops: false };
+                let mut chips = Chips { next: u32::MAX, stops: false, retries: 0 };
                 chips.try_stops();
                 Ok(chips)
             }
@@ -177,6 +179,22 @@ impl Chips {
         Ok(())
     }
 
+    /// Reads one page, several times if it fails: once must not be enough
+    /// to stop the music. From then on the clock is always on.
+    fn insist(&mut self, page: u32, to: *mut c_void) -> Result {
+        let mut result = check(working!(self, unsafe { ftl_read(page, 1, to) }));
+        for wait in [1000, 4000, 16_000] {
+            if result.is_ok() {
+                break;
+            }
+            self.stops = false;
+            self.retries = self.retries.wrapping_add(1);
+            crate::hw::delay_us(wait);
+            result = check(working!(self, unsafe { ftl_read(page, 1, to) }));
+        }
+        result
+    }
+
     fn cached(&mut self, page: u32) -> Result<&Page> {
         let place = page as usize % PLACES;
         // SAFETY: only used here and in write(), and `self` is unique.
@@ -190,7 +208,7 @@ impl Chips {
                 count
             } else {
                 // One of the others may be the wrong one, or not exist.
-                check(working!(self, unsafe { ftl_read(page, 1, to) }))?;
+                self.insist(page, to)?;
                 1
             };
             cached[place..place + read].iter_mut().zip(page..).for_each(|(at, page)| *at = page);

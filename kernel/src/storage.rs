@@ -144,6 +144,11 @@ impl Mounted {
         self.fat.space(&mut self.chips, &mut self.storage.page).map_err(code)
     }
 
+    /// Times that something had to be read again.
+    pub fn retries(&self) -> u32 {
+        self.chips.retries
+    }
+
     /// Blocks of the disk that the computer sees.
     pub fn blocks(&self) -> u32 {
         (self.fat.partition.1.saturating_add(disk::GAP) / 2).max(1)

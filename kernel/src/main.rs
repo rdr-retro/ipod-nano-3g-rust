@@ -87,13 +87,18 @@ fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mou
 
 const SETTINGS: &saved::Short = b"AJUSTES N3G";
 
-/// Writes the settings to the disk, if they are not the ones there.
+/// Writes the settings to the disk, if they are not the ones there. With
+/// music the tables stay open, as closing them can take too long.
 fn keep(state: &mut State, kept: &mut [u8; 8], storage: &mut Option<Result<Mounted, u32>>) {
     let settings = state.settings();
     if settings != *kept && let Some(Ok(memory)) = storage {
         // If it fails, it is not tried again until they change.
         *kept = settings;
-        state.saved = Some(memory.store(false, SETTINGS, &settings, &mut [0; 8]));
+        state.saved = Some(if state.playing.is_some() && !state.paused {
+            memory.store_open(false, SETTINGS, &settings, &mut [0; 8])
+        } else {
+            memory.store(false, SETTINGS, &settings, &mut [0; 8])
+        });
     }
 }
 
@@ -161,7 +166,7 @@ extern "C" fn main() -> ! {
     let mut queue = Queue::new();
     let mut held = false;
     let mut headphones = audio::headphones();
-    let mut last_plugged = headphones;
+    let mut last_plugged = now_us();
     let mut picture_pending = false;
     let (mut last_packet, mut last_hold, mut last_battery) = (now_us(), now_us(), now_us());
     let mut last_touch = now_us();
@@ -188,6 +193,10 @@ extern "C" fn main() -> ! {
     // Time since it was turned on, and until the next record, in seconds.
     let (mut second, mut seconds, mut next_record) = (now_us(), 0u32, 60);
     let mut first_record = true;
+    // See history::why. The last two: the song was not chosen by the user,
+    // and how many in a row could not be played.
+    let (mut why, mut retries) = (0u8, 0);
+    let (mut automatic, mut failures) = (false, 0);
     let mut naps = nap::Naps::new();
     let (mut nap_mark, mut nap_time) = (0, now_us());
     wheel::start();
@@ -214,14 +223,17 @@ extern "C" fn main() -> ! {
             next_record = seconds + 600;
             let flags = [(state.awake, history::LIGHT), (player.is_some() && !state.paused, history::MUSIC), (first_record, history::START)];
             let flags = flags.into_iter().filter(|flag| flag.0).fold(0, |all, flag| all | flag.1);
-            state.saved = Some(history.add(memory, seconds / 60, level, state.asleep, flags));
+            state.saved = Some(history.add(memory, seconds / 60, level, state.asleep, flags, why));
             first_record = false;
+            why = 0;
         }
         let old = state;
         if let Some(Ok(memory)) = &mut storage {
             usb.poll(memory);
             if memory.being_written() {
-                state.playing = None; // its file may be the one that changes
+                if state.playing.take().is_some() {
+                    why |= history::why::COMPUTER; // its file may be the one that changes
+                }
             }
             if memory.settle(false) {
                 state.refresh();
@@ -240,6 +252,12 @@ extern "C" fn main() -> ! {
                 last_touch = now_us();
             }
         }
+        if state.paused && !old.paused {
+            why |= if old.headphones && !state.headphones { history::why::UNPLUGGED } else { history::why::BUTTON };
+        }
+        if old.starts != state.starts {
+            (automatic, failures) = (false, 0);
+        }
         let quiet = since(last_packet) > 30_000;
         if quiet && !held {
             // Ask, in case a button change was missed.
@@ -257,25 +275,59 @@ extern "C" fn main() -> ! {
         if let (Some(song), Some(Ok(memory)), false) = (&mut player, &mut storage, state.paused) {
             let result = song.work(work, memory);
             match result {
-                Ok(true) => state.seconds = song.seconds(),
+                Ok(true) => {
+                    state.seconds = song.seconds();
+                    if core::mem::take(&mut song.restarted) {
+                        why |= history::why::SOUND_STUCK;
+                    }
+                    if state.seconds > 5 {
+                        failures = 0;
+                    }
+                }
                 Ok(false) => {
                     player = None;
                     state.song_over();
+                    automatic = true;
+                    if state.playing.is_none() {
+                        why |= history::why::LIST_OVER;
+                    }
+                }
+                // Go on with the next one, unless it is the one just chosen.
+                Err(_) if (automatic || state.seconds > 0) && failures < 3 => {
+                    why |= history::why::UNREADABLE;
+                    failures += 1;
+                    player = None;
+                    state.song_over();
+                    automatic = true;
                 }
                 Err(code) => {
+                    why |= history::why::UNREADABLE;
                     player = None;
                     state.playing = None;
                     state.play_error = Some(code);
                 }
             }
+            if memory.retries() != retries {
+                retries = memory.retries();
+                why |= history::why::READ_AGAIN;
+            }
         }
-        if old.starts != state.starts {
+        let mut start = old.starts != state.starts;
+        while start {
+            start = false;
             player = None; // silence before opening the next one
             if let (Some(index), Some(Ok(memory))) = (state.playing, &mut storage) {
                 let file = memory.open_song(index);
                 match file.and_then(|file| Player::new(file, state.headphones, state.volume, work, memory)) {
                     Ok(song) => player = Some(song),
+                    Err(_) if automatic && failures < 3 => {
+                        why |= history::why::UNREADABLE;
+                        failures += 1;
+                        state.song_over();
+                        start = state.playing.is_some();
+                    }
                     Err(code) => {
+                        why |= history::why::UNREADABLE;
                         state.playing = None;
                         state.play_error = Some(code);
                     }
@@ -284,6 +336,10 @@ extern "C" fn main() -> ! {
         }
         if state.playing.is_none() {
             player = None;
+        }
+        // Write soon what was not the user, before it is lost.
+        if why & !history::why::BUTTON != 0 {
+            next_record = next_record.min(seconds + 30);
         }
         if let Some(song) = &mut player {
             if old.paused != state.paused {
@@ -484,12 +540,13 @@ extern "C" fn main() -> ! {
                 wheel::start();
             }
             held = hold;
-            // Twice the same, so that a bad contact does not stop the music.
-            let plugged = audio::headphones();
-            if plugged == last_plugged {
-                headphones = plugged;
+            // Out for a while, so that a bad contact does not stop the music.
+            if audio::headphones() {
+                headphones = true;
+                last_plugged = now_us();
+            } else if since(last_plugged) > 900_000 {
+                headphones = false;
             }
-            last_plugged = plugged;
             let plugged = pmu::cable().unwrap_or(cable);
             if plugged != cable {
                 cable = plugged;

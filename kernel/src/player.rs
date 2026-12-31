@@ -42,7 +42,16 @@ pub struct Player {
     ended: bool,
     /// The silence after the end has been written.
     closed: bool,
+    /// There is nothing more to read.
+    read: bool,
+    /// Pieces that could not be read, one after another.
+    skipped: u32,
+    /// The sound had to be started again.
+    pub restarted: bool,
 }
+
+/// Pieces of a page that can be missing before giving a song up.
+const MAX_SKIPPED: u32 = 32;
 
 /// Errors apart from those of the storage.
 const NO_SOUND_CHIP: Code = 50;
@@ -76,6 +85,9 @@ impl Player {
             marks: [(0, position); 8],
             ended: false,
             closed: false,
+            read: false,
+            skipped: 0,
+            restarted: false,
         })
     }
 
@@ -104,7 +116,7 @@ impl Player {
         if let Some((samples, position)) = mark {
             (self.samples, self.position) = (samples, position);
             (self.start, self.end) = (0, 0);
-            (self.ended, self.closed) = (false, false);
+            (self.ended, self.closed, self.read) = (false, false, false);
             self.marks = [(samples, position); 8];
             work.decoder.reset();
         }
@@ -131,6 +143,10 @@ impl Player {
     pub fn work(&mut self, work: &mut Work, memory: &mut Mounted) -> Result<bool, Code> {
         // More when there is little left.
         let waiting = self.output.as_mut().map_or(0, |output| output.waiting());
+        if self.output.as_ref().is_some_and(|output| output.stuck()) {
+            self.restarted = true;
+            self.rest(work);
+        }
         let frames = if waiting < self.rate / 2 { 12 } else { 4 };
         for _ in 0..frames {
             if self.output.as_mut().is_some_and(|output| output.free() < 1152) {
@@ -164,7 +180,9 @@ impl Player {
                     }
                 }
                 // There was a whole frame if there were any left.
-                Decoded::NeedsMore if used == 0 || self.start >= self.end => self.ended = true,
+                Decoded::NeedsMore if self.read => self.ended = used == 0 || self.start >= self.end,
+                // Not a frame, whatever it is: they are never this long.
+                Decoded::NeedsMore if used == 0 && self.end - self.start >= LOW => self.start += 1,
                 Decoded::NeedsMore => {}
                 Decoded::Nothing => {} // a damaged piece
                 Decoded::Failed => self.ended = true,
@@ -191,7 +209,27 @@ impl Player {
         self.start = 0;
         // Up to the end of a page of the file, so that none is read twice.
         let room = (BUFFER - self.end).min(8192 - self.position as usize % 2048);
-        let read = memory.read(&mut self.file, self.position, &mut work.input[self.end..][..room])?;
+        let mut result = memory.read(&mut self.file, self.position, &mut work.input[self.end..][..room]);
+        if result.is_err() {
+            // Only one of the pages may be bad: this one alone.
+            let page = room.min(2048 - self.position as usize % 2048);
+            result = memory.read(&mut self.file, self.position, &mut work.input[self.end..][..page]);
+        }
+        let read = match result {
+            Ok(read) => {
+                self.skipped = 0;
+                self.read = read == 0;
+                read
+            }
+            Err(code) if self.skipped >= MAX_SKIPPED => return Err(code),
+            Err(_) => {
+                // Go on after it: a click is better than silence.
+                self.skipped += 1;
+                self.read = false;
+                self.position = (self.position / 2048 + 1) * 2048;
+                0
+            }
+        };
         self.position += read as u32;
         self.end += read;
         work.input[self.end..][..GUARD].fill(0);

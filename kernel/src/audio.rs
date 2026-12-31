@@ -121,6 +121,11 @@ impl Output {
         }
     }
 
+    /// The sound does not go on any more: it has to be started again.
+    pub fn stuck(&self) -> bool {
+        matches!(self, Output::Headphones(output) if output.stuck)
+    }
+
     pub fn pause(&mut self, paused: bool) {
         match self {
             Output::Headphones(output) => output.pause(paused),
@@ -144,6 +149,7 @@ pub struct Headphones {
     /// Where the DMA controller was the last time.
     play: u32,
     paused: bool,
+    stuck: bool,
     /// When `play` was read, and how long the whole ring lasts.
     time: u32,
     ring_ms: u32,
@@ -168,6 +174,7 @@ impl Headphones {
             pending: MARGIN as i32,
             play: 0,
             paused: false,
+            stuck: false,
             time: now_us(),
             ring_ms: RING_SIZE / 4 * 1000 / rate,
             rate,
@@ -215,6 +222,8 @@ impl Headphones {
                 let played = (position() + RING_SIZE - self.play) % RING_SIZE;
                 (played.abs_diff(expected) < 2048).then_some(played)
             }) else {
+                // But not for this long.
+                self.stuck |= elapsed > 400_000;
                 return;
             };
             played = good;

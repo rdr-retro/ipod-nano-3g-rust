@@ -20,6 +20,17 @@ pub const MUSIC: u8 = 2;
 /// The first one since it was turned on.
 pub const START: u8 = 4;
 
+/// Why the music stopped, or nearly, since the last record.
+pub mod why {
+    pub const UNPLUGGED: u8 = 1;
+    pub const BUTTON: u8 = 2;
+    pub const UNREADABLE: u8 = 4;
+    pub const SOUND_STUCK: u8 = 8;
+    pub const COMPUTER: u8 = 16;
+    pub const LIST_OVER: u8 = 32;
+    pub const READ_AGAIN: u8 = 64;
+}
+
 impl History {
     pub const fn new() -> History {
         History { data: [0; SIZE], old: [0; SIZE] }
@@ -32,7 +43,7 @@ impl History {
     }
 
     /// `asleep`: part of the time that the processor was stopped, in percent.
-    pub fn add(&mut self, memory: &mut Mounted, minutes: u32, millivolts: u32, asleep: u8, flags: u8) -> Result<(), Code> {
+    pub fn add(&mut self, memory: &mut Mounted, minutes: u32, millivolts: u32, asleep: u8, flags: u8, why: u8) -> Result<(), Code> {
         let count = u32::from_le_bytes([self.data[0], self.data[1], self.data[2], self.data[3]]);
         let at = (1 + count as usize % RECORDS) * RECORD;
         let record = &mut self.data[at..at + RECORD];
@@ -40,6 +51,7 @@ impl History {
         record[2..4].copy_from_slice(&(millivolts as u16).to_le_bytes());
         record[4] = asleep;
         record[5] = flags;
+        record[6] = why;
         self.data[..4].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
         memory.store_open(false, FILE, &self.data, &mut self.old)
     }

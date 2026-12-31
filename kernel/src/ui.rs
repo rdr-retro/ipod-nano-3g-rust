@@ -248,6 +248,8 @@ pub struct State {
     finger: Option<u8>,
     residue: i32,
     right_fix: RightFix,
+    /// Buttons of the last answer of the wheel.
+    answer: u8,
 }
 
 impl State {
@@ -284,6 +286,7 @@ impl State {
             buttons: Buttons(0),
             finger: None,
             residue: 0,
+            answer: 0,
             right_fix: RightFix::new(),
         }
     }
@@ -344,13 +347,20 @@ impl State {
         self.finger = None;
         self.residue = 0;
         self.right_fix = RightFix::new();
+        self.answer = 0;
     }
 
     /// Handles a packet from the wheel. Returns whether the user did something.
     pub fn packet(&mut self, raw: u32) -> bool {
         let (buttons, finger) = match wheel::decode(raw) {
             Some(Event::Change(buttons, finger)) => (buttons, finger),
-            Some(Event::Answer(buttons)) => (buttons, self.finger),
+            Some(Event::Answer(buttons)) => {
+                // Pressed only if it says so twice: a wrong answer must not
+                // stop the music.
+                let sure = buttons.0 & (self.buttons.0 | self.answer);
+                self.answer = buttons.0;
+                (Buttons(sure), self.finger)
+            }
             None => return false,
         };
         let buttons = self.right_fix.apply(raw, buttons);
