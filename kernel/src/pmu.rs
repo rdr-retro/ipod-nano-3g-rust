@@ -113,7 +113,7 @@ pub fn init() -> Result {
 }
 
 /// What can be taken from the USB cable: 100 mA, or 500 once the computer
-/// has agreed. With 100 there is hardly anything left for the battery.
+/// has agreed, or from a charger. With 100 there is hardly anything left for the battery.
 pub fn allow_500_ma(on: bool) -> Result {
     pmu_write(0x21, pmu_read(0x21)? & !1 | on as u8)
 }

@@ -76,6 +76,9 @@ pub struct Usb {
     disk: Disk,
     /// See Disk::model.
     pub model: [u8; 16],
+    pub maker: [u8; 8],
+    /// Somebody at the other side has asked something.
+    host: bool,
 }
 
 /// To change bits of a register.
@@ -95,6 +98,8 @@ impl Usb {
             ep_out: 2,
             disk: Disk::new(1),
             model: *b"nano 3G Rust    ",
+            maker: *b"iPod    ",
+            host: false,
         }
     }
 
@@ -102,12 +107,19 @@ impl Usb {
         self.configured
     }
 
+    /// There is a computer, even if it has not accepted us. A charger never
+    /// asks anything.
+    pub fn host(&self) -> bool {
+        self.host
+    }
+
     /// Turns the controller on and shows up in the computer.
     /// The disk has `blocks`.
     pub fn start(&mut self, blocks: u32) -> Result {
         self.stop();
         self.disk = Disk::new(blocks);
-        self.disk.model = self.model;
+        (self.disk.model, self.disk.maker) = (self.model, self.maker);
+        self.host = false;
         wr(PWRCON0, rd(PWRCON0) & !(1 << 2));
         wr(PWRCON1, rd(PWRCON1) & !(1 << 3));
         wr(PHY, 0);
@@ -236,6 +248,7 @@ impl Usb {
         let came = rd(ep(OUT, 0, INT));
         wr(ep(OUT, 0, INT), came);
         if came & SETUP != 0 {
+            self.host = true;
             // It cancels whatever was going on.
             let mut request = [0u8; 8];
             for i in 0..2 {

@@ -221,6 +221,8 @@ extern "C" fn main() -> ! {
     let usb = unsafe { &mut *(&raw mut USB) };
     let mut cable = false;
     let mut allowed = false; // to take 500 mA from it
+    let mut plugged_in = now_us();
+    let mut wall = *b"nano 3G Rust    "; // how it went with a charger
     static mut HISTORY: history::History = history::History::new();
     // SAFETY: as before.
     let history = unsafe { &mut *(&raw mut HISTORY) };
@@ -273,8 +275,10 @@ extern "C" fn main() -> ! {
             }
         }
         state.usb = usb.connected();
-        if state.usb != allowed {
-            allowed = state.usb;
+        // A cable where nobody asks anything for a while is a charger.
+        let charger = cable && !usb.host() && since(plugged_in) > 10_000_000;
+        if (state.usb || charger) != allowed {
+            allowed = !allowed;
             let _ = pmu::allow_500_ma(allowed);
         }
         state.plug(headphones);
@@ -304,6 +308,9 @@ extern "C" fn main() -> ! {
         if since(last_battery) > if state.awake { 5_000_000 } else { 30_000_000 } {
             last_battery = now_us();
             state.battery = pmu::battery().ok();
+            if charger {
+                wall = pmu::charger_report();
+            }
             // Turning off in time closes the files; three times, to be sure.
             let flat = matches!(state.battery, Some(battery) if battery.percent == 0) && !cable;
             empty = if flat { empty + 1 } else { 0 };
@@ -615,12 +622,14 @@ extern "C" fn main() -> ! {
             let plugged = pmu::cable().unwrap_or(cable);
             if plugged != cable {
                 cable = plugged;
+                plugged_in = now_us();
                 usb.stop();
                 if let Some(Ok(memory)) = &mut storage && memory.settle(true) && !renew(&mut state, memory) {
                     why |= history::why::COMPUTER;
                 }
                 if cable && let Ok(memory) = storage.get_or_insert_with(Storage::mount) {
-                    usb.model = pmu::charger_report();
+                    usb.model = wall;
+                    usb.maker.copy_from_slice(&pmu::charger_report()[..8]);
                     let _ = usb.start(memory.blocks());
                 }
             }
