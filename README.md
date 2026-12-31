@@ -2,10 +2,11 @@
 
 - Phase 1: Hello World on the physical screen. Working on hardware (commit `99da25b`).
 - Phase 2: click wheel, five buttons and hold switch. Working on hardware (commit `4cb0a12`).
-- Phase 3: tiny operating system, about 100 KB, loaded into RAM, or installed in the boot chip. Both work on hardware.
+- Phase 3: tiny operating system, about 130 KB (78 KB compressed), loaded into RAM, or installed in the boot chip. Both work on hardware.
   - Top bar with a battery icon. Its accuracy is not checked yet.
   - Main menu split in two: list on the left, picture on the right.
-  - Settings: brightness, light timeout, wheel speed, about. They are lost on restart.
+  - Settings: brightness, light timeout, wheel speed, about. Kept in `AJUSTES.N3G`,
+    and what each port saves in `Ports/NAME.SAV`. Working on hardware.
   - Files: browses the internal memory. Working on hardware.
   - USB disk that can be written from the computer. Working on hardware.
   - Turns off: from the menu, holding PLAY, or alone. Working on hardware.
@@ -94,8 +95,11 @@ ipod-nano-3g-rust/
 │       ├── ui.rs      # Menus and pages (no hardware access, also builds on a PC)
 │       ├── flash.rs  # Pages of the internal memory, on top of whimory/
 │       ├── nor.rs    # Boot chip: signs and installs a system
+│       ├── saved.rs  # Settings and saves, in files with two copies
+│       ├── inflate.c # Unpacks the system at boot
+│       ├── format.rs # Erases everything (only in FORMAT=1 builds)
 │       ├── update.rs # Reads and checks Sistema.n3g
-│       ├── fat.rs     # FAT32, read only (also builds on a PC)
+│       ├── fat.rs     # FAT32 (also builds on a PC)
 │       ├── songs.rs   # Song list from the labels of the MP3 files (also builds on a PC)
 │       ├── storage.rs # Memory, FAT32 and songs together
 │       ├── audio.rs   # Headphones: I2S, DMA and WM1870 codec
@@ -107,6 +111,7 @@ ipod-nano-3g-rust/
 │       └── player.rs  # Plays a file
 ├── tools/font.py      # Packs a BDF font into font.rs
 ├── tools/pack.py     # Makes Sistema.n3g
+├── tools/squeeze.py  # Compresses the system
 ├── tools/dex2c/       # Android game to C, for the ports
 ├── tools/port/        # Makes a port, and runs it on a PC
 ├── backup/          # Apple's original firmware 1.1.3 (not in git)
