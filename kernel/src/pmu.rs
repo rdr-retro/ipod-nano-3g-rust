@@ -108,7 +108,32 @@ pub fn init() -> Result {
     pmu_write(0x16, 0x14)?;
     pmu_write(0x15, 0x14)?;
     pmu_write(0x18, 0x18)?;
-    pmu_write(0x10, pmu_read(0x10)? & 0xDF | 0x08)
+    pmu_write(0x10, pmu_read(0x10)? & 0xDF | 0x08)?;
+    allow_500_ma(false)
+}
+
+/// What can be taken from the USB cable: 100 mA, or 500 once the computer
+/// has agreed. With 100 there is hardly anything left for the battery.
+pub fn allow_500_ma(on: bool) -> Result {
+    pmu_write(0x21, pmu_read(0x21)? & !1 | on as u8)
+}
+
+/// How the charger is, in a line: inputs, state, control and charger (the
+/// registers 04, 05, 08 and 21), and the battery.
+pub fn charger_report() -> [u8; 16] {
+    let mut line = *b"???????? 0000mV ";
+    for (i, reg) in [0x04, 0x05, 0x08, 0x21].into_iter().enumerate() {
+        if let Ok(value) = pmu_read(reg) {
+            line[2 * i] = b"0123456789ABCDEF"[value as usize >> 4];
+            line[2 * i + 1] = b"0123456789ABCDEF"[value as usize & 15];
+        }
+    }
+    let mut mv = battery_mv().unwrap_or(0);
+    for digit in line[9..13].iter_mut().rev() {
+        *digit = b'0' + (mv % 10) as u8;
+        mv /= 10;
+    }
+    line
 }
 /// Backlight level, 1 to 31. 0 turns it off.
 pub fn backlight(level: u8) {

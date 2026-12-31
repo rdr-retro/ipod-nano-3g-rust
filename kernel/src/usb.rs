@@ -74,6 +74,8 @@ pub struct Usb {
     ep_in: u32,
     ep_out: u32,
     disk: Disk,
+    /// See Disk::model.
+    pub model: [u8; 16],
 }
 
 /// To change bits of a register.
@@ -92,6 +94,7 @@ impl Usb {
             ep_in: 1,
             ep_out: 2,
             disk: Disk::new(1),
+            model: *b"nano 3G Rust    ",
         }
     }
 
@@ -104,6 +107,7 @@ impl Usb {
     pub fn start(&mut self, blocks: u32) -> Result {
         self.stop();
         self.disk = Disk::new(blocks);
+        self.disk.model = self.model;
         wr(PWRCON0, rd(PWRCON0) & !(1 << 2));
         wr(PWRCON1, rd(PWRCON1) & !(1 << 3));
         wr(PHY, 0);

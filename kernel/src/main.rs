@@ -150,6 +150,7 @@ fn turn_off() {
         }
     }
     wheel::stop();
+    let _ = pmu::allow_500_ma(false);
     pmu::power_off();
 }
 
@@ -219,6 +220,7 @@ extern "C" fn main() -> ! {
     // SAFETY: as before.
     let usb = unsafe { &mut *(&raw mut USB) };
     let mut cable = false;
+    let mut allowed = false; // to take 500 mA from it
     static mut HISTORY: history::History = history::History::new();
     // SAFETY: as before.
     let history = unsafe { &mut *(&raw mut HISTORY) };
@@ -271,6 +273,10 @@ extern "C" fn main() -> ! {
             }
         }
         state.usb = usb.connected();
+        if state.usb != allowed {
+            allowed = state.usb;
+            let _ = pmu::allow_500_ma(allowed);
+        }
         state.plug(headphones);
         if let Some(raw) = wheel::poll() {
             queue.push(raw);
@@ -614,6 +620,7 @@ extern "C" fn main() -> ! {
                     why |= history::why::COMPUTER;
                 }
                 if cable && let Ok(memory) = storage.get_or_insert_with(Storage::mount) {
+                    usb.model = pmu::charger_report();
                     let _ = usb.start(memory.blocks());
                 }
             }
