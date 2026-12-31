@@ -684,7 +684,7 @@ static APPLE: [u32; 21] = [
 ];
 
 pub fn splash(c: &mut Canvas) {
-    const DOT: i32 = 8;
+    const DOT: i32 = 5;
     let (w, h) = (17 * DOT, APPLE.len() as i32 * DOT);
     c.fill(SCREEN, PAPER);
     c.shape(rect((SCREEN.w - w) / 2, (SCREEN.h - h) / 2, w, h), INK, |x, y| {

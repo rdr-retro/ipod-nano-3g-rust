@@ -75,7 +75,7 @@ fn show(state: &State, rows: &Rows) {
 }
 
 /// How long the apple is seen at least, in microseconds.
-const SPLASH: u32 = 2_000_000;
+const SPLASH: u32 = 3_000_000;
 
 /// Initialises the panel and shows the apple.
 fn splash(light: u8) {
