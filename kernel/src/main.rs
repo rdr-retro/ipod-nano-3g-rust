@@ -619,6 +619,8 @@ extern "C" fn main() -> ! {
             if plugged != cable {
                 cable = plugged;
                 plugged_in = now_us();
+                // Look at the battery now, for the bolt to come or go at once.
+                last_battery = now_us().wrapping_sub(60_000_000);
                 usb.stop();
                 if let Some(Ok(memory)) = &mut storage && memory.settle(true) && !renew(&mut state, memory) {
                     why |= history::why::COMPUTER;
