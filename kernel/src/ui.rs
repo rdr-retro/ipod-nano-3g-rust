@@ -73,6 +73,31 @@ static OFF_US: [u32; 4] = [0, 300_000_000, 600_000_000, 1_800_000_000];
 static WHEEL: [&[u8]; 3] = [b"Lenta", b"Normal", b"R\xE1pida"];
 static WHEEL_CLICKS: [i32; 3] = [12, 8, 5];
 
+/// Choices of the button over the songs: what comes after each one.
+static MODE: [&[u8]; 3] = [b"En orden", b"Bucle", b"Aleatoria"];
+const IN_ORDER: u8 = 0;
+const SHUFFLED: u8 = 2;
+
+/// Place number `at` of `total` songs in disorder. Each one is in only one
+/// place, and another `seed` gives another disorder.
+fn shuffled(at: usize, total: usize, seed: u32) -> usize {
+    let mask = (total.max(2).next_power_of_two() - 1) as u32;
+    let half = mask.count_ones().div_ceil(2);
+    let mut x = at as u32;
+    // Every step can be undone, so no two numbers end up the same. Those
+    // past the end go round again until they fall inside.
+    loop {
+        for key in [0x9E37_79B9, 0x85EB_CA6B, 0xC2B2_AE35, 0x27D4_EB2F_u32] {
+            let key = (seed ^ key).wrapping_mul(0x0100_0193);
+            x = x.wrapping_mul(key >> 7 | 1).wrapping_add(key >> 16) & mask;
+            x ^= x >> half;
+        }
+        if (x as usize) < total {
+            return x as usize;
+        }
+    }
+}
+
 pub const MAX_BRIGHTNESS: i32 = 31;
 /// As in audio.rs.
 pub const MAX_VOLUME: i32 = 30;
@@ -127,8 +152,8 @@ impl Page {
     }
 }
 
-/// Rows of the lists that fill the screen.
-pub const ROWS: usize = 10;
+/// Rows of the list of songs. There is another one above, for the button.
+pub const ROWS: usize = 9;
 
 /// What those lists show now. main.rs fills it in from the storage. It is
 /// apart from State because that one is copied all the time.
@@ -190,7 +215,7 @@ impl List {
         if self == new {
             [None; 2]
         } else if (List { selected: self.selected, ..*new }) == *self {
-            [self, new].map(|list| Some(wide_row(list.selected - list.first)))
+            [self, new].map(|list| Some(song_row(list.selected - list.first)))
         } else {
             [Some(SCREEN), None]
         }
@@ -248,6 +273,12 @@ pub struct State {
     finger: Option<u8>,
     residue: i32,
     right_fix: RightFix,
+    /// Of MODE, and if its button is the selected thing in the page of music.
+    mode: u8,
+    on_mode: bool,
+    /// Which disorder, and any number to choose the next one.
+    seed: u32,
+    pub random: u32,
     /// Buttons of the last answer of the wheel.
     answer: u8,
 }
@@ -286,6 +317,10 @@ impl State {
             buttons: Buttons(0),
             finger: None,
             residue: 0,
+            mode: IN_ORDER,
+            on_mode: false,
+            seed: 0,
+            random: 0,
             answer: 0,
             right_fix: RightFix::new(),
         }
@@ -293,11 +328,11 @@ impl State {
 
     /// What stays after turning off.
     pub fn settings(&self) -> [u8; 8] {
-        [1, self.brightness as u8, self.light, self.off, self.wheel, self.volume as u8, 0, 0]
+        [1, self.brightness as u8, self.light, self.off, self.wheel, self.volume as u8, self.mode, 0]
     }
 
     /// Goes back to what settings() said. Anything strange is ignored.
-    pub fn restore(&mut self, [version, brightness, light, off, wheel, volume, ..]: [u8; 8]) {
+    pub fn restore(&mut self, [version, brightness, light, off, wheel, volume, mode, ..]: [u8; 8]) {
         if version == 1
             && (1..=MAX_BRIGHTNESS).contains(&(brightness as i32))
             && (light as usize) < LIGHT.len()
@@ -307,6 +342,7 @@ impl State {
         {
             (self.brightness, self.volume) = (brightness as i32, volume as i32);
             (self.light, self.off, self.wheel) = (light, off, wheel);
+            self.mode = if (mode as usize) < MODE.len() { mode } else { IN_ORDER };
         }
     }
 
@@ -410,8 +446,25 @@ impl State {
         self.seconds = 0;
     }
 
-    fn skip(&mut self, songs: i32) {
-        self.songs.select(self.songs.selected as i32 + songs);
+    /// The song that goes `step` songs after `song`, if there is any.
+    fn after(&self, song: usize, step: i32) -> Option<usize> {
+        let total = self.songs.total;
+        if self.mode == IN_ORDER || total == 0 {
+            return song.checked_add_signed(step as isize).filter(|&next| next < total);
+        }
+        let turn = |at: usize| (at as i32 + step).rem_euclid(total as i32) as usize;
+        if self.mode != SHUFFLED {
+            return Some(turn(song));
+        }
+        let at = (0..total).find(|&at| shuffled(at, total, self.seed) == song)?;
+        Some(shuffled(turn(at), total, self.seed))
+    }
+
+    fn skip(&mut self, step: i32) {
+        // At the ends of the list the same one starts again.
+        if let Some(next) = self.after(self.songs.selected, step) {
+            self.songs.select(next as i32);
+        }
         self.play();
     }
 
@@ -419,12 +472,12 @@ impl State {
     pub fn song_over(&mut self) {
         let Some(song) = self.playing.take() else { return };
         self.seconds = 0;
-        if song + 1 < self.songs.total {
+        if let Some(next) = self.after(song, 1) {
             // The list follows, if it was on the song that was playing.
             if self.songs.selected == song {
-                self.songs.select(song as i32 + 1);
+                self.songs.select(next as i32);
             }
-            self.playing = Some(song + 1);
+            self.playing = Some(next);
             self.starts = self.starts.wrapping_add(1);
         }
     }
@@ -432,10 +485,15 @@ impl State {
     fn enter(&mut self) {
         match self.page {
             Page::Ports if matches!(self.ports, Some(Ok(ports)) if ports[self.port as usize].is_some()) => self.launch = Some(self.port as usize),
+            Page::Music if self.on_mode => {
+                self.mode = (self.mode + 1) % MODE.len() as u8;
+                self.seed = self.random;
+            }
             Page::Music if self.songs.chosen().is_some() => {
                 self.open(Page::Song);
                 // Coming back to the song that is playing does not restart it.
                 if self.playing != Some(self.songs.selected) {
+                    self.seed = self.random;
                     self.play();
                 }
             }
@@ -478,6 +536,7 @@ impl State {
             _ => {}
         }
         self.page = page;
+        self.on_mode = false;
         self.residue = 0;
     }
 
@@ -489,8 +548,13 @@ impl State {
             self.residue = residue % CLICKS_PER_LEVEL;
             return;
         }
+        let on_mode = self.on_mode;
         if let Some(list) = self.long_list() {
-            list.select(list.selected as i32 + residue / step);
+            // The button is just before the first song.
+            let from = if on_mode { -1 } else { list.selected as i32 };
+            let to = from + residue / step;
+            list.select(to);
+            self.on_mode = to < 0;
             self.residue = residue % step;
             return;
         }
@@ -583,6 +647,10 @@ const fn row(i: i32) -> Rect {
 const fn wide_row(i: usize) -> Rect {
     Rect { w: 320, ..row(i as i32) }
 }
+/// Row of a song, under the button.
+const fn song_row(i: usize) -> Rect {
+    wide_row(i + 1)
+}
 /// Rows of the About page that can change.
 const BATTERY_ROW: usize = 6;
 const ASLEEP_ROW: usize = 7;
@@ -606,7 +674,13 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
         return out;
     }
     match new.page {
-        Page::Music => out[..2].copy_from_slice(&old.songs.changes(&new.songs)),
+        Page::Music => {
+            out[..2].copy_from_slice(&old.songs.changes(&new.songs));
+            if (old.mode, old.on_mode) != (new.mode, new.on_mode) {
+                out[2] = Some(wide_row(0));
+                out[3] = Some(song_row(new.songs.selected - new.songs.first));
+            }
+        }
         _ => {}
     }
     if old.selected != new.selected {
@@ -784,7 +858,8 @@ fn failed(error: u32, c: &mut Canvas) {
 
 /// Paints a list that fills the screen, or why it cannot. `row` gets the
 /// place in `rows` and on the screen, and the colour for the texts.
-fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, &mut Canvas)) {
+/// Without `chosen` none is selected.
+fn long_list(list: &List, chosen: bool, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, &mut Canvas)) {
     if let Some(error) = list.error {
         return failed(error, c);
     }
@@ -792,8 +867,8 @@ fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, 
         return c.centred(if list.stale { b"Leyendo..." } else { b"Vac\xEDo" }, 115, INK);
     }
     for i in 0..ROWS.min(list.total - list.first) {
-        let r = wide_row(i);
-        if list.first + i == list.selected {
+        let r = song_row(i);
+        if chosen && list.first + i == list.selected {
             c.fill(r, INK);
             row(i, r, PAPER, c);
         } else {
@@ -819,11 +894,19 @@ fn at_right(text: &[u8], r: Rect, ink: u16, c: &mut Canvas) {
 
 fn songs(s: &State, rows: &Rows, c: &mut Canvas) {
     let list = &s.songs;
+    let r = wide_row(0);
+    let ink = if s.on_mode { PAPER } else { INK };
+    if s.on_mode {
+        c.fill(r, INK);
+    }
+    c.text(b"Reproducci\xF3n", TEXT_LEFT, r.y + 3, ink);
+    at_right(MODE[s.mode as usize], r, ink, c);
+    c.fill(rect(0, r.y + r.h - 1, r.w, 1), INK);
     if list.total == 0 && !list.stale && list.error.is_none() {
         c.centred(b"No hay canciones", 105, INK);
         return c.centred(b"Copia archivos MP3 desde el ordenador", 130, INK);
     }
-    long_list(list, c, |i, r, ink, c| {
+    long_list(list, !s.on_mode, c, |i, r, ink, c| {
         let song = &rows.songs[i];
         let mut left = TEXT_LEFT;
         if s.playing == Some(list.first + i) {

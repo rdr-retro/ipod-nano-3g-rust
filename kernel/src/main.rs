@@ -262,6 +262,7 @@ extern "C" fn main() -> ! {
             first_record = false;
             why = 0;
         }
+        state.random = now_us();
         let old = state;
         if let Some(Ok(memory)) = &mut storage {
             usb.poll(memory);
