@@ -185,15 +185,17 @@ functions for the screen, the wheel, the sound and the time (`kernel/src/port.rs
 `tools/dex2c` turns an old Android game (Dalvik code) into C, with a small version of what it
 needs from Java and Android. `draky.c` is the main loop and the wheel controls of the first one,
 *Draky and the Twilight Castle*. **The game is not here**: nothing of it can be published, and
-you need your own copy of its APK, unpacked and decompiled with jadx.
+you need your own copy of its APK.
 
+- `build-draky.sh GAME.apk FONT.ttf NEW_FOLDER` does it all, from the APK to `draky.port`. Copy
+  that file to the folder `Ports` of the iPod.
 - `dex2c.py` translates, `pack.py` packs pictures, sounds, texts and letters.
 - `host.c` runs the result on a PC with a script in place of the wheel, and saves screens.
 - `port.ld`, `port.c`, `blob.py` make the `.port`; `emulate.c` runs it as it is in `qemu-arm`.
 
 Controls: the finger on the wheel walks in that direction, the centre button changes of
 character, MENU or PLAY pause, MENU for 3 seconds leaves. In menus, turn and press. Saved games
-go to `Ports/NAME.SAV` (not seen on hardware yet). The game works on hardware.
+go to `Ports/NAME.SAV`. The game works on hardware.
 
 ## Build
 

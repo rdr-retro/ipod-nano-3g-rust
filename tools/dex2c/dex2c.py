@@ -538,7 +538,7 @@ for t in sorted(allc):
                 for idx, (n, p) in getattr(CLS.get(i), "icalls", {}).items():
                     mm = find_method(t, n, p)
                     if mm: ents.append("{%d, %s}" % (idx, mm.cname))
-        if ents: g.append("static const IMethod im_%s[] = {%s, {0, 0}};" % (s, ", ".join(ents)))
+        if ents: g.append("static const IMethod im_%s[] = {%s, {0, 0}};" % (s, ", ".join(sorted(ents))))
         g.append("static const Class *const if_%s[] = {%s};" % (s, ", ".join(["&" + kname(i) for i in sorted(all_ifaces(t))] + ["0"])))
         g.append('const Class %s = {.name = "%s", .super = %s, .kind = K_OBJECT, .size = sizeof(struct C_%s), .refs = refs_%s, .interfaces = if_%s%s%s};' % (k, t, "&" + kname(c.sup), s, s, s, "" if inter else ", .vtable = vt_" + s, ", .imethods = im_" + s if ents else ""))
     elif t[0] == "L": ext_classes.append(t)
