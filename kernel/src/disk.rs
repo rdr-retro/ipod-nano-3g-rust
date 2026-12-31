@@ -214,7 +214,12 @@ impl Disk {
                 if scsi[1] & 1 == 0 {
                     // A disk, that can be taken out
                     answer[..8].copy_from_slice(&[0, 0x80, 4, 2, 31, 0, 0, 0]);
-                    answer[8..36].copy_from_slice(b"iPod    nano 3G Rust    0.1 ");
+                    answer[8..32].copy_from_slice(b"iPod    nano 3G Rust    ");
+                    // The version without its last point: "0.91"
+                    answer[32..36].fill(b' ');
+                    let version = option_env!("CARGO_PKG_VERSION").unwrap_or("0.0.0").as_bytes();
+                    answer[32..35].copy_from_slice(&version[..3]);
+                    answer[35] = version[4];
                     size = 36;
                 } else {
                     match scsi[2] {
