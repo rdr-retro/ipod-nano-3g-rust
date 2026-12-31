@@ -54,6 +54,7 @@ enum Item {
     Brightness,
     Light,
     Wheel,
+    Switch,
     Off,
     TurnOff,
     Update,
@@ -61,7 +62,8 @@ enum Item {
 }
 
 static MAIN: [Item; 4] = [Item::Music, Item::Ports, Item::Settings, Item::TurnOff];
-static SETTINGS: [Item; 6] = [Item::Brightness, Item::Light, Item::Off, Item::Wheel, Item::Update, Item::About];
+static SETTINGS: [Item; 7] =
+    [Item::Brightness, Item::Light, Item::Off, Item::Wheel, Item::Switch, Item::Update, Item::About];
 
 /// Choices of Item::Light, and the same in microseconds (0 = never).
 static LIGHT: [&[u8]; 4] = [b"Siempre", b"10 s", b"30 s", b"1 min"];
@@ -73,6 +75,9 @@ static OFF_US: [u32; 4] = [0, 300_000_000, 600_000_000, 1_800_000_000];
 static WHEEL: [&[u8]; 3] = [b"Lenta", b"Normal", b"R\xE1pida"];
 static WHEEL_CLICKS: [i32; 3] = [12, 8, 5];
 
+/// Choices of Item::Switch: what the hold switch does with the screen.
+static SWITCH: [&[u8]; 2] = [b"Apagar", b"Canci\xF3n"];
+const SHOW_SONG: u8 = 1;
 /// Choices of the button over the songs: what comes after each one.
 static MODE: [&[u8]; 3] = [b"En orden", b"Bucle", b"Aleatoria"];
 const IN_ORDER: u8 = 0;
@@ -112,6 +117,7 @@ impl Item {
             Item::Brightness => b"Brillo",
             Item::Light => b"Luz",
             Item::Wheel => b"Rueda",
+            Item::Switch => b"Interruptor",
             Item::Off => b"Apagado",
             Item::TurnOff => b"Apagar",
             Item::Update => b"Actualizar",
@@ -276,6 +282,10 @@ pub struct State {
     /// Of MODE, and if its button is the selected thing in the page of music.
     mode: u8,
     on_mode: bool,
+    /// Of SWITCH.
+    switch: u8,
+    /// Locked, showing the song without light: the page to go back to.
+    before: Option<Page>,
     /// Which disorder, and any number to choose the next one.
     seed: u32,
     pub random: u32,
@@ -319,6 +329,8 @@ impl State {
             residue: 0,
             mode: IN_ORDER,
             on_mode: false,
+            switch: 0,
+            before: None,
             seed: 0,
             random: 0,
             answer: 0,
@@ -328,11 +340,11 @@ impl State {
 
     /// What stays after turning off.
     pub fn settings(&self) -> [u8; 8] {
-        [1, self.brightness as u8, self.light, self.off, self.wheel, self.volume as u8, self.mode, 0]
+        [1, self.brightness as u8, self.light, self.off, self.wheel, self.volume as u8, self.mode, self.switch]
     }
 
     /// Goes back to what settings() said. Anything strange is ignored.
-    pub fn restore(&mut self, [version, brightness, light, off, wheel, volume, mode, ..]: [u8; 8]) {
+    pub fn restore(&mut self, [version, brightness, light, off, wheel, volume, mode, switch]: [u8; 8]) {
         if version == 1
             && (1..=MAX_BRIGHTNESS).contains(&(brightness as i32))
             && (light as usize) < LIGHT.len()
@@ -343,18 +355,41 @@ impl State {
             (self.brightness, self.volume) = (brightness as i32, volume as i32);
             (self.light, self.off, self.wheel) = (light, off, wheel);
             self.mode = if (mode as usize) < MODE.len() { mode } else { IN_ORDER };
+            self.switch = if (switch as usize) < SWITCH.len() { switch } else { 0 };
         }
     }
 
     /// Backlight level for now, 0 = off.
     pub fn backlight(&self) -> u8 {
-        if self.awake { self.brightness as u8 } else { 0 }
+        if self.awake && !self.glancing() { self.brightness as u8 } else { 0 }
+    }
+
+    /// The switch has been locked: goes to the song that is playing, if that
+    /// is what the user wants to see. False if the screen has to go off.
+    pub fn glance(&mut self) -> bool {
+        let (SHOW_SONG, Some(song)) = (self.switch, self.playing) else { return false };
+        self.before = Some(self.page);
+        self.songs.select(song as i32);
+        self.page = Page::Song;
+        true
+    }
+
+    pub fn glancing(&self) -> bool {
+        self.before.is_some()
+    }
+
+    /// Back to where it was.
+    pub fn end_glance(&mut self) {
+        if let Some(page) = self.before.take() {
+            // The files may have changed meanwhile.
+            self.page = if page == Page::Song && self.songs.total == 0 { Page::Music } else { page };
+        }
     }
 
     /// Is it time to turn the light off, `idle_us` after the last touch?
     pub fn should_sleep(&self, idle_us: u32) -> bool {
         let limit = LIGHT_US[self.light as usize];
-        self.awake && limit != 0 && idle_us > limit
+        self.awake && !self.glancing() && limit != 0 && idle_us > limit
     }
 
     /// Is it time to turn off, `idle_us` after the last touch or music?
@@ -523,6 +558,7 @@ impl State {
             Item::Off => self.off = (self.off + 1) % OFF.len() as u8,
             Item::TurnOff => self.turn_off = true,
             Item::Wheel => self.wheel = (self.wheel + 1) % WHEEL.len() as u8,
+            Item::Switch => self.switch = (self.switch + 1) % SWITCH.len() as u8,
         }
     }
 
@@ -614,6 +650,7 @@ impl State {
         match item {
             Item::Light => Some(LIGHT[self.light as usize]),
             Item::Wheel => Some(WHEEL[self.wheel as usize]),
+            Item::Switch => Some(SWITCH[self.switch as usize]),
             Item::Off => Some(OFF[self.off as usize]),
             _ => None,
         }
@@ -686,7 +723,7 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
     if old.selected != new.selected {
         out[0] = Some(row(old.selected));
         out[1] = Some(row(new.selected));
-    } else if (old.light, old.wheel, old.off) != (new.light, new.wheel, new.off) {
+    } else if (old.light, old.wheel, old.off, old.switch) != (new.light, new.wheel, new.off, new.switch) {
         out[1] = Some(row(new.selected));
     }
     if old.brightness != new.brightness {
@@ -1048,6 +1085,15 @@ fn picture(item: Item, c: &mut Canvas) {
                 (43 * 43..=50 * 50).contains(&d2) || hands
             }
             Item::Wheel => (21 * 21..=52 * 52).contains(&d2) || d2 <= 16 * 16,
+            Item::Switch => {
+                // A padlock.
+                let body = x.abs() <= 32 && (-6..=44).contains(&y);
+                let hole = x * x + (y - 14) * (y - 14) <= 6 * 6 || x.abs() <= 3 && (14..=30).contains(&y);
+                let far = x * x + (y + 24) * (y + 24);
+                let arch = y <= -24 && (14 * 14..=23 * 23).contains(&far);
+                let legs = (-24..=-6).contains(&y) && (14..=23).contains(&x.abs());
+                body && !hole || arch || legs
+            }
             Item::Off | Item::TurnOff => {
                 // A ring open at the top, with a line there.
                 let line = x.abs() <= 4 && (-50..=-4).contains(&y);

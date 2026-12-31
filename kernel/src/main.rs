@@ -240,7 +240,7 @@ extern "C" fn main() -> ! {
         if !cable {
             // Short ones while the wheel is being used.
             naps.nap(match (state.awake, since(last_packet_in) < 500_000) {
-                (false, _) if held => 50_000, // only the switch can wake it up
+                _ if held => 50_000, // only the switch matters
                 (false, _) => 20_000,
                 (true, true) => 2000,
                 (true, false) => 8000,
@@ -256,7 +256,7 @@ extern "C" fn main() -> ! {
         }
         if seconds >= next_record && !cable && let (Some(Ok(memory)), Ok(level)) = (&mut storage, pmu::battery_mv()) {
             next_record = seconds + 600;
-            let flags = [(state.awake, history::LIGHT), (player.is_some() && !state.paused, history::MUSIC), (first_record, history::START)];
+            let flags = [(state.backlight() > 0, history::LIGHT), (player.is_some() && !state.paused, history::MUSIC), (first_record, history::START)];
             let flags = flags.into_iter().filter(|flag| flag.0).fold(0, |all, flag| all | flag.1);
             state.saved = Some(history.add(memory, seconds / 60, level, state.asleep, flags, why));
             first_record = false;
@@ -451,6 +451,11 @@ extern "C" fn main() -> ! {
         if state.should_sleep(since(last_touch)) {
             state.awake = false;
         }
+        // Nothing to show any more.
+        if state.glancing() && state.playing.is_none() {
+            state.end_glance();
+            state.awake = false;
+        }
         if old.awake != state.awake {
             if state.awake {
                 if lcd::wake().is_err() {
@@ -561,19 +566,33 @@ extern "C" fn main() -> ! {
             draw(ui::PICTURE, &state, &rows, &mut queue);
         }
 
-        if since(last_hold) > if state.awake { 100_000 } else { 200_000 } {
+        if since(last_hold) > if state.awake && !held { 100_000 } else { 200_000 } {
             last_hold = now_us();
             let hold = pmu::hold().unwrap_or(held);
             if hold && !held {
-                // The screen goes off; the music goes on.
+                // The screen goes off, or shows the song without light. The
+                // music goes on.
                 wheel::stop();
                 state.release();
-                if state.awake {
+                queue = Queue::new();
+                if state.glance() {
+                    if state.songs.stale {
+                        load_rows(&mut state, &mut rows, &mut storage);
+                    }
+                    pmu::backlight(0);
+                    if state.awake {
+                        draw(ui::SCREEN, &state, &rows, &mut queue);
+                    } else {
+                        state.awake = true;
+                        show(&state, &rows);
+                    }
+                } else if state.awake {
                     state.awake = false;
                     pmu::backlight(0);
                     let _ = lcd::sleep();
                 }
             } else if held && !hold {
+                state.end_glance();
                 state.awake = true;
                 last_touch = now_us();
                 show(&state, &rows); // also recovers a panel gone wrong
