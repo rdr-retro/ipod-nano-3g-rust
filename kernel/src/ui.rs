@@ -607,7 +607,7 @@ impl State {
 pub const SCREEN: Rect = rect(0, 0, 320, 240);
 /// Beside the lists: an icon of the selected item. It is small so that
 /// there is little to send to the screen.
-pub const PICTURE: Rect = rect(204, 94, 72, 72);
+pub const PICTURE: Rect = rect(212, 102, 56, 56);
 /// Width of the lists of items.
 const LIST_WIDTH: i32 = 160;
 const BAR_HEIGHT: i32 = 20;
@@ -1000,18 +1000,8 @@ fn picture(item: Item, c: &mut Canvas) {
         Item::About => 0x5438,
         Item::Update => 0x4C96,
     };
-    c.fill(PICTURE, color);
-    // Round corners
-    for (i, cut) in [5, 3, 2, 1, 1].into_iter().enumerate() {
-        let i = i as i32;
-        for y in [PICTURE.y + i, PICTURE.y + PICTURE.h - 1 - i] {
-            c.fill(rect(PICTURE.x, y, cut, 1), WHITE);
-            c.fill(rect(PICTURE.x + PICTURE.w - cut, y, cut, 1), WHITE);
-        }
-    }
-
     // The drawing, from its centre, in halves of a pixel.
-    c.half_shape(rect(240 - 28, 130 - 28, 56, 56), WHITE, |x, y| {
+    c.half_shape(PICTURE, color, |x, y| {
         let (x, y) = (x - 56, y - 56);
         let d2 = x * x + y * y;
         // Eight arms, `n` pixels to each side of their axis.
