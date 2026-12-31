@@ -10,6 +10,9 @@
   - Files: browses the internal memory. Working on hardware.
   - USB disk that can be written from the computer. Working on hardware.
   - Turns off: from the menu, holding PLAY, or alone. Working on hardware.
+  - Power: the processor stops when there is nothing to do, and the panel when the light is
+    off. `BATERIA.N3G` keeps the voltage every 10 minutes (`tools/battery.py` reads it).
+    How much it helps has not been measured yet.
   - Update: installs `Sistema.n3g`, copied to the disk, in the boot chip. Working on hardware.
   - Music: every MP3 on the disk, sorted by title (2000 at most), without iTunes. Plays them
     through the headphones, with volume, pause, next and previous. Working on hardware.
@@ -95,6 +98,8 @@ ipod-nano-3g-rust/
 │       ├── ui.rs      # Menus and pages (no hardware access, also builds on a PC)
 │       ├── flash.rs  # Pages of the internal memory, on top of whimory/
 │       ├── nor.rs    # Boot chip: signs and installs a system
+│       ├── nap.rs    # Stops the processor until a timer rings
+│       ├── history.rs # Battery log
 │       ├── saved.rs  # Settings and saves, in files with two copies
 │       ├── inflate.c # Unpacks the system at boot
 │       ├── format.rs # Erases everything (only in FORMAT=1 builds)
@@ -110,6 +115,7 @@ ipod-nano-3g-rust/
 │       ├── mp3.rs     # Binding to libmad
 │       └── player.rs  # Plays a file
 ├── tools/font.py      # Packs a BDF font into font.rs
+├── tools/battery.py  # Shows BATERIA.N3G
 ├── tools/pack.py     # Makes Sistema.n3g
 ├── tools/squeeze.py  # Compresses the system
 ├── tools/dex2c/       # Android game to C, for the ports
