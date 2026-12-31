@@ -295,6 +295,8 @@ pub struct State {
     pub launch: Option<usize>,
     /// How the last one went: screens each second, or why it stopped.
     pub port_result: Option<Result<u32, Name>>,
+    /// Part of the last seconds that the processor was stopped, in percent.
+    pub asleep: u8,
     /// Bytes taken by the whole system.
     size: u32,
     buttons: Buttons,
@@ -337,6 +339,7 @@ impl State {
             port: 0,
             launch: None,
             port_result: None,
+            asleep: 0,
             size,
             buttons: Buttons(0),
             finger: None,
@@ -659,6 +662,10 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 8] {
         if new.page == Page::About {
             out[3] = Some(line(BATTERY_LINE));
         }
+    }
+    if new.page == Page::About && old.asleep != new.asleep {
+        out[3] = Some(line(4));
+        out[5] = Some(line(BATTERY_LINE));
     }
     if (old.headphones, old.usb) != (new.headphones, new.usb) {
         out[4] = Some(SIGNS);
@@ -1080,6 +1087,11 @@ fn about(s: &State, c: &mut Canvas) {
     version.push(env!("CARGO_PKG_VERSION").as_bytes());
     c.centred(version.bytes(), line(2).y, BLACK);
     c.centred(size.bytes(), line(3).y, BLACK);
+    let mut asleep = Text::new();
+    asleep.push(b"En reposo: ");
+    asleep.number(s.asleep as u32);
+    asleep.push(b" %");
+    c.centred(asleep.bytes(), line(4).y, BLACK);
 }
 
 /// Lightning bolt, 7 x 8, drawn over the battery while charging.

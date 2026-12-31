@@ -62,12 +62,22 @@ pub fn init() -> core::result::Result<(), u32> {
     Ok(())
 }
 
-/// Panel off, before turning everything off.
+/// Panel off. It still takes what is drawn.
 pub fn sleep() -> Result {
     lcd_mode(MODE_CMD)?;
     lcd_cmd(0x28, &[])?;
     lcd_cmd(0x10, &[])?;
     delay_ms(120);
+    Ok(())
+}
+
+/// After sleep(). It keeps what it was showing.
+pub fn wake() -> Result {
+    lcd_mode(MODE_CMD)?;
+    lcd_cmd(0x11, &[])?;
+    delay_ms(120);
+    lcd_cmd(0x29, &[])?;
+    delay_ms(10);
     Ok(())
 }
 

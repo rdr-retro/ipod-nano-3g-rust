@@ -16,10 +16,12 @@ mod flash;
 mod font;
 #[cfg(feature = "format")]
 mod format;
+mod history;
 mod hw;
 mod lcd;
 mod mmu;
 mod mp3;
+mod nap;
 mod nor;
 mod panel;
 mod player;
@@ -178,8 +180,38 @@ extern "C" fn main() -> ! {
     // SAFETY: as before.
     let usb = unsafe { &mut *(&raw mut USB) };
     let mut cable = false;
+    static mut HISTORY: history::History = history::History::new();
+    // SAFETY: as before.
+    let history = unsafe { &mut *(&raw mut HISTORY) };
+    if let Some(Ok(memory)) = &mut storage {
+        history.load(memory);
+    }
+    // Time since it was turned on, and until the next record, in seconds.
+    let (mut second, mut seconds, mut next_record) = (now_us(), 0u32, 60);
+    let mut first_record = true;
+    let mut naps = nap::Naps::new();
+    let (mut nap_mark, mut nap_time) = (0, now_us());
     wheel::start();
     loop {
+        // With a computer there is always something to do, and power.
+        if !cable {
+            naps.nap(if state.awake { 2000 } else { 10_000 });
+        }
+        if since(second) > 1_000_000 {
+            second = second.wrapping_add(1_000_000);
+            seconds += 1;
+            if seconds % 5 == 0 {
+                state.asleep = (naps.slept.wrapping_sub(nap_mark) / (since(nap_time) / 100).max(1)).min(100) as u8;
+                (nap_mark, nap_time) = (naps.slept, now_us());
+            }
+        }
+        if seconds >= next_record && !cable && let (Some(Ok(memory)), Ok(level)) = (&mut storage, pmu::battery_mv()) {
+            next_record = seconds + 600;
+            let flags = [(state.awake, history::LIGHT), (player.is_some() && !state.paused, history::MUSIC), (first_record, history::START)];
+            let flags = flags.into_iter().filter(|flag| flag.0).fold(0, |all, flag| all | flag.1);
+            history.add(memory, seconds / 60, level, state.asleep, flags);
+            first_record = false;
+        }
         let old = state;
         if let Some(Ok(memory)) = &mut storage {
             usb.poll(memory);
@@ -325,6 +357,9 @@ extern "C" fn main() -> ! {
                 state.refresh();
             }
             keep(&state, &mut kept, &mut storage);
+            if let Some(Ok(memory)) = &mut storage {
+                let _ = memory.finish();
+            }
             turn_off();
             // Still here: go on as before.
             (state.turn_off, state.awake, empty) = (false, true, 0);
@@ -341,6 +376,17 @@ extern "C" fn main() -> ! {
         if state.should_sleep(since(last_touch)) {
             state.awake = false;
         }
+        if old.awake != state.awake {
+            if state.awake {
+                if lcd::wake().is_err() {
+                    show(&state, &rows);
+                }
+                draw(ui::SCREEN, &state, &rows, &mut queue);
+            } else {
+                pmu::backlight(0);
+                let _ = lcd::sleep();
+            }
+        }
         if old.backlight() != state.backlight() {
             pmu::backlight(state.backlight());
         }
@@ -350,7 +396,8 @@ extern "C" fn main() -> ! {
         if matches!(stale(&mut state), Some((true, 1..))) {
             load_rows(&mut state, &mut rows, &mut storage);
         }
-        for area in ui::changes(&old, &state).into_iter().flatten() {
+        // With the panel off nothing is drawn: it is all drawn when it wakes up.
+        for area in ui::changes(&old, &state).into_iter().flatten().filter(|_| state.awake) {
             draw(area, &state, &rows, &mut queue);
         }
         if matches!(stale(&mut state), Some((true, _))) {

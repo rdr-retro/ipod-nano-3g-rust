@@ -122,7 +122,7 @@ pub fn hold() -> Result<bool> {
 }
 
 /// Battery voltage in millivolts (conversion measured by Rockbox).
-fn battery_mv() -> Result<u32> {
+pub fn battery_mv() -> Result<u32> {
     const ADCCTL: u8 = 0x30;
     const START: u8 = 0x08;
     let mut sum = 0;

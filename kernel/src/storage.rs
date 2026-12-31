@@ -119,13 +119,24 @@ impl Mounted {
 
     /// See saved::store(). The computer must not be using the disk.
     pub fn store(&mut self, ports: bool, name: &Short, data: &[u8], old: &mut [u8]) -> Result<(), Code> {
+        self.store_open(ports, name, data, old)?;
+        self.finish()
+    }
+
+    /// Before turning off, after store_open().
+    pub fn finish(&mut self) -> Result<(), Code> {
+        self.chips.sync().map_err(code)
+    }
+
+    /// Like store(), but leaves the tables open: less work each time. What
+    /// is written is just as safe.
+    pub fn store_open(&mut self, ports: bool, name: &Short, data: &[u8], old: &mut [u8]) -> Result<(), Code> {
         if !flash::WRITE {
             return Err(29);
         }
         let folder = self.keeper(ports).ok_or(4u32)?;
         let page = &mut self.storage.page;
-        saved::store(&mut self.chips, &self.fat, folder, name, data, old, page).map_err(code)?;
-        self.chips.sync().map_err(code)
+        saved::store(&mut self.chips, &self.fat, folder, name, data, old, page).map_err(code)
     }
 
     /// Blocks of the disk that the computer sees.

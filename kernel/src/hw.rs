@@ -47,6 +47,10 @@ pub fn clocks_init() {
     wr(CLK + 0x44, rd(CLK + 0x44) & !(1 << 8));
     wr(CLK + 0x10, rd(CLK + 0x10) & 0x0000_FFFF);
 
+    // Everything off but the memories, the timers and the pins, as Rockbox
+    // does. From here on each part turns on what it needs.
+    wr(PWRCON0, !(1 << 3 | 1 << 4));
+    wr(PWRCON1, !(1 << 5 | 1 << 12));
     wr(PWRCON0, rd(PWRCON0) & !(1 << 1)); // LCD
     wr(PWRCON1, rd(PWRCON1) & !(1 << 4 | 1 << 5 | 1 << 12)); // I2C0, timers, GPIO
 
