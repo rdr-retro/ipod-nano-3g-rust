@@ -122,6 +122,9 @@ fn turn_off() {
 
 /// Paints an area in memory and sends it to the panel. Packets that arrive meanwhile go to `queue`.
 fn draw(area: ui::Rect, state: &State, rows: &Rows, queue: &mut Queue) {
+    if !state.awake {
+        return; // everything is drawn when the panel wakes up
+    }
     let idle = || {
         if let Some(raw) = wheel::poll() {
             queue.push(raw)
@@ -165,6 +168,8 @@ extern "C" fn main() -> ! {
     let mut picture_pending = false;
     let (mut last_packet, mut last_hold, mut last_battery) = (now_us(), now_us(), now_us());
     let mut last_touch = now_us();
+    let mut last_packet_in = now_us();
+    let mut last_sound = now_us();
     let mut last_play = now_us(); // without the PLAY button down
     let mut last_idle = now_us(); // without music or cable
     let mut empty = 0;
@@ -192,7 +197,12 @@ extern "C" fn main() -> ! {
     loop {
         // With a computer there is always something to do, and power.
         if !cable {
-            naps.nap(if state.awake { 2000 } else { 10_000 });
+            // Short ones while the wheel is being used.
+            naps.nap(match (state.awake, since(last_packet_in) < 500_000) {
+                (false, _) => 20_000,
+                (true, true) => 2000,
+                (true, false) => 8000,
+            });
         }
         if since(second) > 1_000_000 {
             second = second.wrapping_add(1_000_000);
@@ -228,6 +238,7 @@ extern "C" fn main() -> ! {
         while let Some(raw) = queue.pop() {
             last_packet = now_us();
             if state.packet(raw, &rows) {
+                last_packet_in = now_us();
                 last_touch = now_us();
             }
         }
@@ -237,7 +248,7 @@ extern "C" fn main() -> ! {
             last_packet = now_us();
             wheel::ask();
         }
-        if since(last_battery) > 5_000_000 {
+        if since(last_battery) > if state.awake { 5_000_000 } else { 30_000_000 } {
             last_battery = now_us();
             state.battery = pmu::battery().ok();
             // Turning off in time closes the files; three times, to be sure.
@@ -286,6 +297,12 @@ extern "C" fn main() -> ! {
             if old.volume != state.volume {
                 song.set_volume(state.volume);
             }
+        }
+
+        if !state.paused {
+            last_sound = now_us();
+        } else if since(last_sound) > 20_000_000 && let Some(song) = &mut player {
+            song.rest(work);
         }
 
         // If the files have just changed, the program may be somewhere else.
@@ -450,7 +467,7 @@ extern "C" fn main() -> ! {
             draw(ui::PICTURE, &state, &rows, &mut queue);
         }
 
-        if since(last_hold) > 100_000 {
+        if since(last_hold) > if state.awake { 100_000 } else { 200_000 } {
             last_hold = now_us();
             let hold = pmu::hold().unwrap_or(held);
             if hold && !held {

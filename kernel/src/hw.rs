@@ -2,10 +2,20 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
+// Controllers read and write the memory on their own. The barriers are for the
+// compiler: what is written before starting one must be there by then, and
+// what is read after waiting for it must not be from before.
+fn barrier() {
+    // SAFETY: no instructions. For all that the compiler knows it uses any memory.
+    unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
+}
 pub fn rd(addr: u32) -> u32 {
-    unsafe { read_volatile(addr as *const u32) }
+    let val = unsafe { read_volatile(addr as *const u32) };
+    barrier();
+    val
 }
 pub fn wr(addr: u32, val: u32) {
+    barrier();
     unsafe { write_volatile(addr as *mut u32, val) }
 }
 

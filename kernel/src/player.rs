@@ -112,6 +112,14 @@ impl Player {
         self.output = None; // work() starts the other one
     }
 
+    /// After a while in pause: turns the sound chip off. It goes on from
+    /// the last second or so.
+    pub fn rest(&mut self, work: &mut Work) {
+        if self.output.is_some() {
+            self.plug(self.headphones, work);
+        }
+    }
+
     pub fn pause(&mut self, paused: bool) {
         if let Some(output) = &mut self.output {
             output.pause(paused);

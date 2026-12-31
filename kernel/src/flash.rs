@@ -64,9 +64,15 @@ unsafe extern "C" {
 const PLACES: usize = 64;
 static mut CACHE: [Page; PLACES] = [const { Page([0; PAGE]) }; PLACES];
 static mut CACHED: [u32; PLACES] = [u32::MAX; PLACES];
+/// Pages read at once when they are asked for in order: the chips work at the
+/// same time.
+const AHEAD: usize = 16;
 
 /// The mounted memory. There is only one.
-pub struct Chips(());
+pub struct Chips {
+    /// The page after the last one that was not in the cache.
+    next: u32,
+}
 
 fn check(result: i32) -> Result {
     if result == 0 { Ok(()) } else { Err(Error::Flash(result)) }
@@ -78,7 +84,7 @@ impl Chips {
     pub fn mount() -> core::result::Result<Chips, u32> {
         // SAFETY: called once, and nothing else uses the controller.
         match unsafe { nand_init() } {
-            0 => Ok(Chips(())),
+            0 => Ok(Chips { next: u32::MAX }),
             -5 | -6 => Err(unsafe { nand_get_id() }),
             code => Err(1000 + code.unsigned_abs()),
         }
@@ -126,13 +132,23 @@ impl Flash for Chips {
     fn read(&mut self, page: u32, data: &mut Page) -> Result {
         let place = page as usize % PLACES;
         // SAFETY: only used here and in write(), and `self` is unique.
-        let (cache, cached) = unsafe { (&mut (*(&raw mut CACHE))[place], &mut (*(&raw mut CACHED))[place]) };
-        if *cached != page {
-            *cached = u32::MAX;
-            check(unsafe { ftl_read(page, 1, cache.0.as_mut_ptr().cast()) })?;
-            *cached = page;
+        let (cache, cached) = unsafe { (&mut *(&raw mut CACHE), &mut *(&raw mut CACHED)) };
+        if cached[place] != page {
+            // Up to a multiple of AHEAD: their places are in a row too.
+            let count = if page == self.next { AHEAD - place % AHEAD } else { 1 };
+            cached[place..place + count].fill(u32::MAX);
+            let to = cache[place..place + count].as_mut_ptr().cast();
+            let read = if check(unsafe { ftl_read(page, count as u32, to) }).is_ok() {
+                count
+            } else {
+                // One of the others may be the wrong one, or not exist.
+                check(unsafe { ftl_read(page, 1, to) })?;
+                1
+            };
+            cached[place..place + read].iter_mut().zip(page..).for_each(|(at, page)| *at = page);
+            self.next = page + read as u32;
         }
-        data.0.copy_from_slice(&cache.0);
+        data.0.copy_from_slice(&cache[place].0);
         Ok(())
     }
 }

@@ -215,11 +215,11 @@ impl Disk {
                     // A disk, that can be taken out
                     answer[..8].copy_from_slice(&[0, 0x80, 4, 2, 31, 0, 0, 0]);
                     answer[8..32].copy_from_slice(b"iPod    nano 3G Rust    ");
-                    // The version without its last point: "0.91"
+                    // The version without points: 0.9.1 is "0091"
                     answer[32..36].fill(b' ');
                     let version = option_env!("CARGO_PKG_VERSION").unwrap_or("0.0.0").as_bytes();
-                    answer[32..35].copy_from_slice(&version[..3]);
-                    answer[35] = version[4];
+                    let digits = version.iter().filter(|c| c.is_ascii_digit()).rev();
+                    answer[32..36].iter_mut().rev().zip(digits.chain(&[b'0'; 4])).for_each(|(to, &c)| *to = c);
                     size = 36;
                 } else {
                     match scsi[2] {
