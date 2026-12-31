@@ -798,7 +798,7 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
     time.time(song.seconds);
     c.centred(time.bytes(), TIME.y, INK);
     if active {
-        let bar = rect(40, TIME.y + 26, 240, 6);
+        let bar = rect(40, TIME.y + 24, 240, SLIDER.h);
         progress(bar, s.seconds, song.seconds, c);
     }
 
