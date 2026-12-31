@@ -74,9 +74,6 @@ pub struct Usb {
     ep_in: u32,
     ep_out: u32,
     disk: Disk,
-    /// See Disk::model.
-    pub model: [u8; 16],
-    pub maker: [u8; 8],
     /// Somebody at the other side has asked something.
     host: bool,
 }
@@ -97,8 +94,6 @@ impl Usb {
             ep_in: 1,
             ep_out: 2,
             disk: Disk::new(1),
-            model: *b"nano 3G Rust    ",
-            maker: *b"iPod    ",
             host: false,
         }
     }
@@ -118,7 +113,6 @@ impl Usb {
     pub fn start(&mut self, blocks: u32) -> Result {
         self.stop();
         self.disk = Disk::new(blocks);
-        (self.disk.model, self.disk.maker) = (self.model, self.maker);
         self.host = false;
         wr(PWRCON0, rd(PWRCON0) & !(1 << 2));
         wr(PWRCON1, rd(PWRCON1) & !(1 << 3));

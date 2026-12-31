@@ -70,9 +70,6 @@ enum Stage {
 }
 
 pub struct Disk {
-    /// Name of the model that the computer sees.
-    pub model: [u8; 16],
-    pub maker: [u8; 8],
     blocks: u32,
     ejected: bool,
     stage: Stage,
@@ -102,8 +99,6 @@ const fn be32(b: &[u8]) -> u32 {
 impl Disk {
     pub const fn new(blocks: u32) -> Disk {
         Disk {
-            model: *b"nano 3G Rust    ",
-            maker: *b"iPod    ",
             blocks,
             ejected: false,
             stage: Stage::Start,
@@ -219,8 +214,7 @@ impl Disk {
                 if scsi[1] & 1 == 0 {
                     // A disk, that can be taken out
                     answer[..8].copy_from_slice(&[0, 0x80, 4, 2, 31, 0, 0, 0]);
-                    answer[8..16].copy_from_slice(&self.maker);
-                    answer[16..32].copy_from_slice(&self.model);
+                    answer[8..32].copy_from_slice(b"iPod    nano 3G Rust    ");
                     // The version without points: 0.9.1 is "0091"
                     answer[32..36].fill(b' ');
                     let version = option_env!("CARGO_PKG_VERSION").unwrap_or("0.0.0").as_bytes();

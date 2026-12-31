@@ -1226,11 +1226,13 @@ fn battery(battery: Option<Battery>, c: &mut Canvas) {
     let level = (percent as i32 * FULL / 100).max(1);
     c.fill(rect(x + 2, y + 2, level, h - 4), INK);
     if charging {
-        // Light over the full part, and dark over the empty one
-        let bolt = |x: i32, y: i32| BOLT[y as usize] >> (6 - x) & 1 != 0;
-        let place = rect(x + 9, y + 2, 7, 8);
-        c.shape(place, PAPER, |x, y| bolt(x, y) && x + 7 < level);
-        c.shape(place, INK, |x, y| bolt(x, y) && x + 7 >= level);
+        // With a light edge, to be seen over any level
+        let bolt = |x: i32, y: i32| {
+            (0..7).contains(&x) && (0..8).contains(&y) && BOLT[y as usize] >> (6 - x) & 1 != 0
+        };
+        let edge = |x: i32, y: i32| (-1..=1).any(|i| (-1..=1).any(|j| bolt(x - 2 + i, y + j)));
+        c.shape(rect(x + 7, y + 2, 11, 8), PAPER, edge);
+        c.shape(rect(x + 9, y + 2, 7, 8), INK, bolt);
     }
 }
 

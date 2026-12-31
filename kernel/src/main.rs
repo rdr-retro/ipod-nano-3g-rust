@@ -222,7 +222,6 @@ extern "C" fn main() -> ! {
     let mut cable = false;
     let mut allowed = false; // to take 500 mA from it
     let mut plugged_in = now_us();
-    let mut wall = *b"nano 3G Rust    "; // how it went with a charger
     static mut HISTORY: history::History = history::History::new();
     // SAFETY: as before.
     let history = unsafe { &mut *(&raw mut HISTORY) };
@@ -308,9 +307,6 @@ extern "C" fn main() -> ! {
         if since(last_battery) > if state.awake { 5_000_000 } else { 30_000_000 } {
             last_battery = now_us();
             state.battery = pmu::battery().ok();
-            if charger {
-                wall = pmu::charger_report();
-            }
             // Turning off in time closes the files; three times, to be sure.
             let flat = matches!(state.battery, Some(battery) if battery.percent == 0) && !cable;
             empty = if flat { empty + 1 } else { 0 };
@@ -628,8 +624,6 @@ extern "C" fn main() -> ! {
                     why |= history::why::COMPUTER;
                 }
                 if cable && let Ok(memory) = storage.get_or_insert_with(Storage::mount) {
-                    usb.model = wall;
-                    usb.maker.copy_from_slice(&pmu::charger_report()[..8]);
                     let _ = usb.start(memory.blocks());
                 }
             }

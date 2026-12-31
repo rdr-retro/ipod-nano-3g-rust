@@ -118,23 +118,6 @@ pub fn allow_500_ma(on: bool) -> Result {
     pmu_write(0x21, pmu_read(0x21)? & !1 | on as u8)
 }
 
-/// How the charger is, in a line: inputs, state, control and charger (the
-/// registers 04, 05, 08 and 21), and the battery.
-pub fn charger_report() -> [u8; 16] {
-    let mut line = *b"???????? 0000mV ";
-    for (i, reg) in [0x04, 0x05, 0x08, 0x21].into_iter().enumerate() {
-        if let Ok(value) = pmu_read(reg) {
-            line[2 * i] = b"0123456789ABCDEF"[value as usize >> 4];
-            line[2 * i + 1] = b"0123456789ABCDEF"[value as usize & 15];
-        }
-    }
-    let mut mv = battery_mv().unwrap_or(0);
-    for digit in line[9..13].iter_mut().rev() {
-        *digit = b'0' + (mv % 10) as u8;
-        mv /= 10;
-    }
-    line
-}
 /// Backlight level, 1 to 31. 0 turns it off.
 pub fn backlight(level: u8) {
     // bit 7 = enable, bit 6 = set by Apple's firmware, bits 0..4 = level
@@ -182,12 +165,16 @@ pub fn cable() -> Result<bool> {
     Ok(pmu_read(0x04)? & 0x08 != 0)
 }
 
-/// USB power present, charger enabled, not suspended and not finished.
+/// USB power present, charger enabled and not suspended.
+///
+/// Rockbox also wants bits 1 and 2 of register 05 clear, as if they meant that
+/// it has finished. Measured: bit 2 is set some seconds after plugging it in,
+/// with the battery at 4193 mV on the charger and 3930 without it. So it is
+/// set while charging too, and says nothing of the end.
 fn charging() -> Result<bool> {
     Ok(pmu_read(0x04)? & 0x08 != 0
         && pmu_read(0x21)? & 0x7E != 0
-        && pmu_read(0x08)? & 0x04 == 0
-        && pmu_read(0x05)? & 0x06 == 0)
+        && pmu_read(0x08)? & 0x04 == 0)
 }
 
 pub fn battery() -> Result<Battery> {
