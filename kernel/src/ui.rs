@@ -749,8 +749,7 @@ pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
         Page::Ports => ports(s, c),
         Page::Brightness => {
             c.centred(b"Gira la rueda", 100, BLACK);
-            c.fill(SLIDER, TRACK);
-            c.fill(Rect { w: s.brightness * SLIDER.w / MAX_BRIGHTNESS, ..SLIDER }, BLUE);
+            progress(SLIDER, s.brightness as u32, MAX_BRIGHTNESS as u32, c);
         }
         Page::Update => update(s, c),
         Page::About => about(s, c),
@@ -841,6 +840,16 @@ fn long_list(list: &List, c: &mut Canvas, mut row: impl FnMut(usize, Rect, u16, 
     }
 }
 
+/// A bar with round ends, filled up to `part` of `whole`.
+fn progress(r: Rect, part: u32, whole: u32, c: &mut Canvas) {
+    c.round_bar(r, TRACK);
+    let done = r.w as u32 * part.min(whole) / whole.max(1);
+    if done > 0 {
+        // Never narrower than its two ends
+        c.round_bar(Rect { w: (done as i32).max(r.h), ..r }, BLUE);
+    }
+}
+
 fn at_right(text: &[u8], r: Rect, ink: u16, c: &mut Canvas) {
     c.text(text, r.w - TEXT_LEFT - font::width(text), r.y + 3, ink);
 }
@@ -883,9 +892,7 @@ fn song(s: &State, song: &Song, c: &mut Canvas) {
     c.centred(time.bytes(), TIME.y, BLACK);
     if active {
         let bar = rect(40, TIME.y + 26, 240, 6);
-        let done = bar.w as u32 * s.seconds.min(song.seconds) / song.seconds.max(1);
-        c.fill(bar, TRACK);
-        c.fill(Rect { w: done as i32, ..bar }, BLUE);
+        progress(bar, s.seconds, song.seconds, c);
     }
 
     let mut hint = Text::new();
@@ -1145,11 +1152,8 @@ fn about(s: &State, c: &mut Canvas) {
     // How full the disk is, and a line between the groups
     let place = wide_row(5);
     let bar = rect(TEXT_LEFT, place.y + 5, 320 - 2 * TEXT_LEFT, 8);
-    c.fill(bar, TRACK);
-    if let Some(Ok((total, free))) = s.space {
-        let used = bar.w as u32 * (total.saturating_sub(free) / 1024) / (total / 1024).max(1);
-        c.fill(Rect { w: used as i32, ..bar }, BLUE);
-    }
+    let (total, free) = s.space.and_then(Result::ok).unwrap_or((0, 0));
+    progress(bar, total.saturating_sub(free) / 1024, total / 1024, c);
     c.fill(rect(TEXT_LEFT, wide_row(3).y, bar.w, 1), TRACK);
 }
 

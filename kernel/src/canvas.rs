@@ -72,6 +72,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A bar with round ends. Only the ends take some work.
+    pub fn round_bar(&mut self, r: Rect, color: u16) {
+        let end = r.h / 2;
+        self.fill(Rect { x: r.x + end, w: r.w - 2 * end, ..r }, color);
+        // In eighths of a pixel, from the centre of each end
+        let inside = |x: i32, y: i32| {
+            let (dx, dy) = (2 * x + 1, 2 * y + 1 - 4 * r.h);
+            dx * dx + dy * dy <= 16 * r.h * r.h
+        };
+        self.soft_shape(Rect { w: end, ..r }, color, |x, y| inside(x - 4 * end, y));
+        self.soft_shape(Rect { x: r.x + r.w - end, w: end, ..r }, color, |x, y| inside(x, y));
+    }
+
     /// Like shape(), with soft edges and little work: `ink` gets halves of a
     /// pixel, and is only asked more than once where there is an edge.
     pub fn half_shape(&mut self, r: Rect, color: u16, ink: impl Fn(i32, i32) -> bool) {
