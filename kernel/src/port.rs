@@ -115,6 +115,8 @@ struct Running {
     buttons: Buttons,
     finger: Option<u8>,
     right_fix: RightFix,
+    /// Those of the main loop: they outlive the port.
+    naps: *mut Naps,
     /// Level of the backlight.
     light: u8,
     last_packet: u32,
@@ -238,10 +240,23 @@ extern "C" fn ms() -> u32 {
     (running().now() / 1000) as u32
 }
 
+/// Stops the processor for a moment; the sound and the screen go on.
+fn rest(us: u32) {
+    // SAFETY: run() has them while the port runs, and nobody else uses them.
+    unsafe { (*running().naps).nap(us) };
+}
+
 extern "C" fn wait(ms: i32) {
     let start = now_us();
-    while now_us().wrapping_sub(start) < ms.max(0) as u32 * 1000 {
+    let ms = ms.max(0) as u32;
+    loop {
         running().listen();
+        let left = (ms * 1000).saturating_sub(now_us().wrapping_sub(start));
+        match left {
+            0 => return,
+            1500.. => rest(1000),
+            _ => {}
+        }
     }
 }
 
@@ -251,6 +266,7 @@ fn sent() {
     let start = now_us();
     while running().background && lcd::background::busy() {
         running().listen();
+        rest(300);
         if now_us().wrapping_sub(start) > 200_000 {
             lcd::background::stop();
             running().background = false;
@@ -299,11 +315,10 @@ fn pause() {
     state.output = None;
     pmu::backlight(0);
     let _ = lcd::sleep();
-    let mut naps = Naps::new();
     // After a while it turns off: what the game had saved is on the disk.
     let start = now_us();
     while pmu::hold().unwrap_or(true) {
-        naps.nap(100_000);
+        rest(100_000);
         delay_ms(1);
         if now_us().wrapping_sub(start) > 1_800_000_000 {
             // SAFETY: as in Saves::store().
@@ -335,7 +350,7 @@ extern "C" fn buttons(finger: *mut i32) -> i32 {
 
 /// Runs a port until it ends. Returns the screens that it showed each second,
 /// or what went wrong. The wheel has to be on, and the sound off.
-pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32, light: u8) -> core::result::Result<u32, Name> {
+pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32, light: u8, naps: &mut Naps) -> core::result::Result<u32, Name> {
     let (size, _) = load(memory, entry)?;
     let code = LOADED + HEAD;
     let mut state = Running {
@@ -346,6 +361,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32, light: u8) -> core:
         finger: None,
         right_fix: RightFix::new(),
         light,
+        naps,
         last_packet: now_us(),
         last_look: now_us(),
         time: 0,

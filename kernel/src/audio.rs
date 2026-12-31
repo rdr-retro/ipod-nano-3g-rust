@@ -298,6 +298,7 @@ impl Drop for Headphones {
         let _ = codec(0x1A, 0);
         let _ = codec(0x19, 0);
         wr(PWRCON1, rd(PWRCON1) | 1 << 7);
+        wr(CLK + 0x0C, rd(CLK + 0x0C) | 0x8000); // master clock
     }
 }
 

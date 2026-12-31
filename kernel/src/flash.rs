@@ -72,19 +72,65 @@ const AHEAD: usize = 16;
 pub struct Chips {
     /// The page after the last one that was not in the cache.
     next: u32,
+    /// The clock of the controller can be stopped between uses.
+    stops: bool,
 }
 
 fn check(result: i32) -> Result {
     if result == 0 { Ok(()) } else { Err(Error::Flash(result)) }
 }
 
+/// Does something with the chips, with their clock on only meanwhile.
+macro_rules! working {
+    ($self:ident, $what:expr) => {{
+        clock(true);
+        let result = $what;
+        if $self.stops {
+            clock(false);
+        }
+        result
+    }};
+}
+
+/// The controller of the chips and its error correction.
+#[cfg(target_arch = "arm")]
+fn clock(on: bool) {
+    use crate::hw::{PWRCON0, rd, wr};
+    const GATES: u32 = 1 << 8 | 1 << 12;
+    wr(PWRCON0, if on { rd(PWRCON0) & !GATES } else { rd(PWRCON0) | GATES });
+}
+#[cfg(not(target_arch = "arm"))]
+fn clock(_: bool) {}
+
 impl Chips {
+    /// Reads the same with the clock always on and after stopping it. If it
+    /// is not the same, it is never stopped.
+    fn try_stops(&mut self) {
+        // SAFETY: nobody else uses it yet.
+        let buffer = unsafe { &mut *(&raw mut CACHE) };
+        let (first, rest) = buffer.split_at_mut(1);
+        let good = |page: &mut Page| unsafe { ftl_read(0, 1, page.0.as_mut_ptr().cast()) } == 0;
+        self.stops = good(&mut first[0])
+            && (0..3).all(|_| {
+                clock(false);
+                crate::hw::delay_us(300);
+                clock(true);
+                rest[0].0.fill(0x55);
+                good(&mut rest[0]) && rest[0].0 == first[0].0
+            });
+        clock(!self.stops);
+    }
+
     /// Starts the chips and works out the tables. To be called only once.
     /// The error is the number of the chip if it is not a known one.
     pub fn mount() -> core::result::Result<Chips, u32> {
         // SAFETY: called once, and nothing else uses the controller.
         match unsafe { nand_init() } {
-            0 => Ok(Chips { next: u32::MAX }),
+            0 => {
+                let mut chips = Chips { next: u32::MAX, stops: false };
+                chips.try_stops();
+                Ok(chips)
+            }
             -5 | -6 => Err(unsafe { nand_get_id() }),
             code => Err(1000 + code.unsigned_abs()),
         }
@@ -101,13 +147,13 @@ impl Chips {
         for (i, part) in data.chunks_exact(buffer.len()).enumerate() {
             buffer.copy_from_slice(part);
             let at = page.wrapping_add((i * RUN) as u32);
-            check(unsafe { ftl_write(at, RUN as u32, buffer.as_ptr().cast()) })?;
+            check(working!(self, unsafe { ftl_write(at, RUN as u32, buffer.as_ptr().cast()) }))?;
         }
         let rest = data.chunks_exact(buffer.len()).remainder();
         if !rest.is_empty() {
             buffer[..rest.len()].copy_from_slice(rest);
             let at = page.wrapping_add(((data.len() - rest.len()) / PAGE) as u32);
-            check(unsafe { ftl_write(at, (rest.len() / PAGE) as u32, buffer.as_ptr().cast()) })?;
+            check(working!(self, unsafe { ftl_write(at, (rest.len() / PAGE) as u32, buffer.as_ptr().cast()) }))?;
         }
         Ok(())
     }
@@ -120,7 +166,7 @@ impl Chips {
 
     /// Leaves the tables as after turning off properly.
     pub fn sync(&mut self) -> Result {
-        check(unsafe { ftl_sync() })
+        check(working!(self, unsafe { ftl_sync() }))
     }
 }
 
@@ -140,11 +186,11 @@ impl Chips {
             let count = if page == self.next { AHEAD - place % AHEAD } else { 1 };
             cached[place..place + count].fill(u32::MAX);
             let to = cache[place..place + count].as_mut_ptr().cast();
-            let read = if check(unsafe { ftl_read(page, count as u32, to) }).is_ok() {
+            let read = if check(working!(self, unsafe { ftl_read(page, count as u32, to) })).is_ok() {
                 count
             } else {
                 // One of the others may be the wrong one, or not exist.
-                check(unsafe { ftl_read(page, 1, to) })?;
+                check(working!(self, unsafe { ftl_read(page, 1, to) }))?;
                 1
             };
             cached[place..place + read].iter_mut().zip(page..).for_each(|(at, page)| *at = page);

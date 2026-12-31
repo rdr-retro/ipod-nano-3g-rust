@@ -56,11 +56,16 @@ impl Naps {
         Naps { works, slept: 0 }
     }
 
+    /// The long ones, with the clocks slowed down.
     pub fn nap(&mut self, us: u32) {
         if !self.works {
             return;
         }
         let start = now_us();
+        let long = us >= 5000;
+        if long {
+            slow(true);
+        }
         set_alarm(us);
         // The buzzer also wakes it up, all the time.
         while !ringing() {
@@ -76,6 +81,9 @@ impl Naps {
             }
         }
         stop_alarm();
+        if long {
+            slow(false);
+        }
         self.slept = self.slept.wrapping_add(now_us().wrapping_sub(start));
     }
 }

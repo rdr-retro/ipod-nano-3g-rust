@@ -196,6 +196,7 @@ extern "C" fn main() -> ! {
         if !cable {
             // Short ones while the wheel is being used.
             naps.nap(match (state.awake, since(last_packet_in) < 500_000) {
+                (false, _) if held => 50_000, // only the switch can wake it up
                 (false, _) => 20_000,
                 (true, true) => 2000,
                 (true, false) => 8000,
@@ -318,7 +319,7 @@ extern "C" fn main() -> ! {
             usb.stop();
             (state.usb, cable) = (false, false);
             state.port_result = match &mut storage {
-                Some(Ok(memory)) => Some(port::run(memory, &ports[index], state.volume, state.brightness as u8)),
+                Some(Ok(memory)) => Some(port::run(memory, &ports[index], state.volume, state.brightness as u8, &mut naps)),
                 _ => None,
             };
             state.launch = None;

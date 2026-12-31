@@ -91,6 +91,8 @@ pub fn wake() -> Result {
 
 /// Prepares the panel to receive the pixels of an area.
 fn begin(r: Rect) -> Result {
+    wr(PWRCON0, rd(PWRCON0) & !GATE);
+    delay_us(1);
     let (x1, y1) = (r.x + r.w - 1, r.y + r.h - 1);
     let span = |a: i32, b: i32| [(a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8];
     lcd_mode(MODE_CMD)?;
@@ -153,5 +155,9 @@ pub fn send(image: &[u16; PIXELS], r: Rect, mut idle: impl FnMut()) -> Result {
             lcd_wr(LCD_WDATA, pixel as u32)?;
         }
     }
+    // The panel shows it on its own: the controller is not needed.
+    wait(|| rd(LCD_STATUS) & 0x2 != 0)?;
+    delay_us(1);
+    wr(PWRCON0, rd(PWRCON0) | GATE);
     Ok(())
 }
