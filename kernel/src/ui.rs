@@ -605,8 +605,11 @@ impl State {
 // ---- Layout ----
 
 pub const SCREEN: Rect = rect(0, 0, 320, 240);
-/// Right half of the lists: a picture of the selected item.
-pub const PICTURE: Rect = rect(160, BAR_HEIGHT, 160, 240 - BAR_HEIGHT);
+/// Beside the lists: an icon of the selected item. It is small so that
+/// there is little to send to the screen.
+pub const PICTURE: Rect = rect(204, 94, 72, 72);
+/// Width of the lists of items.
+const LIST_WIDTH: i32 = 160;
 const BAR_HEIGHT: i32 = 20;
 const ROW_HEIGHT: i32 = 22;
 const TEXT_LEFT: i32 = 8;
@@ -620,7 +623,7 @@ const FULL: i32 = BODY - 4;
 const SLIDER: Rect = rect(65, 130, 190, 14);
 
 const fn row(i: i32) -> Rect {
-    rect(0, BAR_HEIGHT + i * ROW_HEIGHT, PICTURE.x, ROW_HEIGHT)
+    rect(0, BAR_HEIGHT + i * ROW_HEIGHT, LIST_WIDTH, ROW_HEIGHT)
 }
 /// Row of a list that fills the screen.
 const fn wide_row(i: usize) -> Rect {
@@ -985,22 +988,30 @@ fn cut(text: &[u8], width: i32) -> &[u8] {
 }
 
 fn picture(item: Item, c: &mut Canvas) {
-    let (top, bottom) = match item {
-        Item::Music => ([250, 120, 160], [150, 30, 110]),
-        Item::Files => ([250, 170, 90], [180, 70, 40]),
-        Item::Ports => ([190, 120, 240], [80, 30, 150]),
-        Item::Settings => ([170, 176, 188], [84, 90, 104]),
-        Item::Brightness => ([255, 200, 70], [230, 110, 20]),
-        Item::Light => ([150, 130, 220], [70, 50, 140]),
-        Item::Wheel => ([110, 210, 160], [20, 120, 100]),
-        Item::Off | Item::TurnOff => ([230, 110, 100], [130, 30, 40]),
-        Item::About => ([130, 190, 235], [40, 80, 150]),
-        Item::Update => ([120, 200, 220], [30, 90, 140]),
+    let color = match item {
+        Item::Music => 0xCA50,
+        Item::Files => 0xD3C8,
+        Item::Ports => 0x8258,
+        Item::Settings => 0x7C32,
+        Item::Brightness => 0xF4C5,
+        Item::Light => 0x6AD6,
+        Item::Wheel => 0x4530,
+        Item::Off | Item::TurnOff => 0xB228,
+        Item::About => 0x5438,
+        Item::Update => 0x4C96,
     };
-    c.gradient(PICTURE, top, bottom, 1);
+    c.fill(PICTURE, color);
+    // Round corners
+    for (i, cut) in [5, 3, 2, 1, 1].into_iter().enumerate() {
+        let i = i as i32;
+        for y in [PICTURE.y + i, PICTURE.y + PICTURE.h - 1 - i] {
+            c.fill(rect(PICTURE.x, y, cut, 1), WHITE);
+            c.fill(rect(PICTURE.x + PICTURE.w - cut, y, cut, 1), WHITE);
+        }
+    }
 
-    // The icon, in coordinates relative to the centre of the picture.
-    c.shape(rect(240 - 56, 130 - 56, 113, 113), WHITE, |x, y| {
+    // The drawing, from its centre, in halves of a pixel.
+    c.half_shape(rect(240 - 28, 130 - 28, 56, 56), WHITE, |x, y| {
         let (x, y) = (x - 56, y - 56);
         let d2 = x * x + y * y;
         // Eight arms, `n` pixels to each side of their axis.

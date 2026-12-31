@@ -72,6 +72,33 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Like shape(), with soft edges and little work: `ink` gets halves of a
+    /// pixel, and is only asked more than once where there is an edge.
+    pub fn half_shape(&mut self, r: Rect, color: u16, ink: impl Fn(i32, i32) -> bool) {
+        let (x0, x1, y0, y1) = self.visible(r);
+        for y in y0..y1 {
+            let v = 2 * (y - r.y);
+            let side = |x: i32| (ink(2 * (x - r.x), v), ink(2 * (x - r.x), v + 2));
+            let mut left = side(x0);
+            for x in x0..x1 {
+                let right = side(x + 1);
+                let u = 2 * (x - r.x);
+                let part = match (left.0, left.1, right.0, right.1) {
+                    (true, true, true, true) => 32,
+                    (false, false, false, false) => 0,
+                    corners => {
+                        let inside = [(1, 1), (1, 0), (0, 1)].into_iter().filter(|&(i, j)| ink(u + i, v + j)).count();
+                        8 * (inside as u32 + corners.0 as u32)
+                    }
+                };
+                left = right;
+                if part > 0 && let Some(pixel) = self.pixels.get_mut((y * WIDTH + x) as usize) {
+                    *pixel = mix(*pixel, color, part);
+                }
+            }
+        }
+    }
+
     /// Like shape(), with soft edges: `ink` gets quarters of a pixel. It is
     /// asked 16 times for each one, so only for small things.
     pub fn soft_shape(&mut self, r: Rect, color: u16, ink: impl Fn(i32, i32) -> bool) {
