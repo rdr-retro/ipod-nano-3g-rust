@@ -345,6 +345,25 @@ impl State {
         }
     }
 
+    /// What stays after turning off.
+    pub fn settings(&self) -> [u8; 8] {
+        [1, self.brightness as u8, self.light, self.off, self.wheel, self.volume as u8, 0, 0]
+    }
+
+    /// Goes back to what settings() said. Anything strange is ignored.
+    pub fn restore(&mut self, [version, brightness, light, off, wheel, volume, ..]: [u8; 8]) {
+        if version == 1
+            && (1..=MAX_BRIGHTNESS).contains(&(brightness as i32))
+            && (light as usize) < LIGHT.len()
+            && (off as usize) < OFF.len()
+            && (wheel as usize) < WHEEL.len()
+            && volume as i32 <= MAX_VOLUME
+        {
+            (self.brightness, self.volume) = (brightness as i32, volume as i32);
+            (self.light, self.off, self.wheel) = (light, off, wheel);
+        }
+    }
+
     /// Backlight level for now, 0 = off.
     pub fn backlight(&self) -> u8 {
         if self.awake { self.brightness as u8 } else { 0 }

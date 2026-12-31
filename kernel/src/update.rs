@@ -9,6 +9,7 @@ use crate::flash;
 use crate::mmu::UNCACHED;
 use crate::nor::{Change, HEADER, ROOM};
 use crate::port::Name;
+use crate::saved::crc32;
 use crate::storage::{Code, Mounted};
 
 pub const FILE: &[u8] = b"Sistema.n3g";
@@ -84,10 +85,4 @@ pub fn install() -> Result<(), Code> {
         return Err(29);
     }
     change().commit(area(AGAIN)).map_err(|fault| 30 + fault as Code)
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0, |crc, &b| {
-        (0..8).fold(crc ^ b as u32, |crc, _| crc >> 1 ^ if crc & 1 != 0 { 0xEDB8_8320 } else { 0 })
-    })
 }

@@ -4,6 +4,7 @@ use crate::disk::{self, Pages};
 use crate::fat::{Entry, Fat, File, Reader};
 use crate::flash::{self, Chips, Error, Flash, Page};
 use crate::hw::now_us;
+use crate::saved::{self, Short};
 use crate::songs::{Song, Songs};
 
 /// Memory reserved in linker.ld.
@@ -99,6 +100,32 @@ impl Mounted {
     fn close(&mut self) -> bool {
         self.written = None;
         self.chips.sync().is_ok()
+    }
+
+    /// Folder for things to keep: that of the ports or the main one.
+    fn keeper(&mut self, ports: bool) -> Option<u32> {
+        if !ports {
+            return Some(self.fat.root);
+        }
+        self.find(&[b"Ports"]).ok().flatten().filter(|entry| entry.folder).map(|entry| entry.cluster)
+    }
+
+    /// See saved::load().
+    pub fn load(&mut self, ports: bool, name: &Short, out: &mut [u8]) -> bool {
+        self.keeper(ports).is_some_and(|folder| {
+            saved::load(&mut self.chips, &self.fat, folder, name, out, &mut self.storage.page)
+        })
+    }
+
+    /// See saved::store(). The computer must not be using the disk.
+    pub fn store(&mut self, ports: bool, name: &Short, data: &[u8], old: &mut [u8]) -> Result<(), Code> {
+        if !flash::WRITE {
+            return Err(29);
+        }
+        let folder = self.keeper(ports).ok_or(4u32)?;
+        let page = &mut self.storage.page;
+        saved::store(&mut self.chips, &self.fat, folder, name, data, old, page).map_err(code)?;
+        self.chips.sync().map_err(code)
     }
 
     /// Blocks of the disk that the computer sees.

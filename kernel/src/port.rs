@@ -8,6 +8,7 @@ use crate::canvas::PIXELS;
 use crate::fat::{Entry, File};
 use crate::hw::*;
 use crate::mmu::UNCACHED;
+use crate::saved::{Short, crc32};
 use crate::storage::{Code, Mounted};
 use crate::wheel::{self, Buttons, Event, RightFix};
 use crate::{lcd, pmu, ui};
@@ -17,7 +18,10 @@ const LOADED: u32 = 0x0840_0000;
 const PROGRAM: u32 = 0x08C0_0000; // also in tools/port/port.ld
 const MEMORY: u32 = 0x08E0_0000;
 const MEMORY_END: u32 = 0x09D0_0000;
-const SAVES: u32 = 0x083F_0000; // 64 KB
+const SAVES: u32 = 0x083F_0000;
+const SAVES_SIZE: usize = 0x1_0000;
+/// Room to read them again. The end of MEMORY is lower for this.
+const SAVES_OLD: u32 = 0x083C_0000;
 /// Blocks for the DMA controller, to send the screen.
 const BLOCKS: u32 = 0x083E_0000;
 
@@ -81,23 +85,11 @@ fn load(memory: &mut Mounted, entry: &Entry) -> core::result::Result<(u32, u32),
         || code > MEMORY - PROGRAM
         || code > body
         || data != body - code
-        || sum(&place[HEAD as usize..]) != rd(LOADED + 4)
+        || crc32(&place[HEAD as usize..]) != rd(LOADED + 4)
     {
         return Err(text(b"el archivo esta mal copiado"));
     }
     Ok((code, data))
-}
-
-/// The usual CRC-32, four bits at a time.
-fn sum(bytes: &[u8]) -> u32 {
-    let table: [u32; 16] = core::array::from_fn(|i| {
-        (0..4).fold(i as u32, |c, _| c >> 1 ^ if c & 1 != 0 { 0xEDB8_8320 } else { 0 })
-    });
-    !bytes.iter().fold(!0, |mut c, &b| {
-        c ^= b as u32;
-        c = c >> 4 ^ table[(c & 15) as usize];
-        c >> 4 ^ table[(c & 15) as usize]
-    })
 }
 
 #[repr(C)]
@@ -131,6 +123,54 @@ struct Running {
     screens: u32,
     /// The screen is sent in the background.
     background: bool,
+    saves: Saves,
+}
+
+/// What the port wants to keep, and its file.
+struct Saves {
+    memory: *mut Mounted,
+    file: Short,
+    /// Sum of what is on the disk.
+    sum: u32,
+    last_look: u32,
+}
+
+impl Saves {
+    /// Brings them from the disk. A new port starts with zeros.
+    fn load(memory: &mut Mounted, file: Short) -> Saves {
+        let saves = saves();
+        if !memory.load(true, &file, saves) {
+            saves.fill(0);
+        }
+        Saves { memory, file, sum: crc32(saves), last_look: now_us() }
+    }
+
+    fn store(&mut self) {
+        self.last_look = now_us();
+        let sum = crc32(saves());
+        if sum != self.sum {
+            // If it fails, it is not tried again until they change.
+            self.sum = sum;
+            // SAFETY: memory apart, and run() has the disk while the port runs.
+            unsafe {
+                let old = core::slice::from_raw_parts_mut(SAVES_OLD as *mut u8, SAVES_SIZE);
+                let _ = (*self.memory).store(true, &self.file, saves(), old);
+            }
+        }
+    }
+}
+
+fn saves() -> &'static mut [u8] {
+    // SAFETY: reserved for this. The port does not run at the same time.
+    unsafe { core::slice::from_raw_parts_mut(SAVES as *mut u8, SAVES_SIZE) }
+}
+
+/// "Draky.port" keeps its things in "DRAKY.SAV".
+fn save_name(name: &[u8]) -> Short {
+    let mut file = *b"        SAV";
+    let letters = name.strip_suffix(b".port").unwrap_or(name).iter().filter(|c| c.is_ascii_alphanumeric());
+    file[..8].iter_mut().zip(letters).for_each(|(to, c)| *to = c.to_ascii_uppercase());
+    file
 }
 
 static mut RUNNING: Option<Running> = None;
@@ -183,6 +223,9 @@ impl Running {
             return;
         }
         self.last_look = now_us();
+        if now_us().wrapping_sub(self.saves.last_look) > 5_000_000 {
+            self.saves.store();
+        }
         let held = pmu::hold().unwrap_or(self.held);
         if held != self.held {
             self.held = held;
@@ -282,6 +325,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Re
         last: now_us(),
         screens: 0,
         background: true,
+        saves: Saves::load(memory, save_name(entry.name())),
     };
     state.connect();
     let host = Host {
@@ -314,6 +358,7 @@ pub fn run(memory: &mut Mounted, entry: &Entry, volume: i32) -> core::result::Re
     };
     sent();
     let state = running();
+    state.saves.store();
     let seconds = (state.now() / 1_000_000).max(1) as u32;
     let result = if error.is_null() {
         Ok((state.screens + seconds / 2) / seconds)

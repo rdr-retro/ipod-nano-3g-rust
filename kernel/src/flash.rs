@@ -39,6 +39,8 @@ impl Page {
 
 pub trait Flash {
     fn read(&mut self, page: u32, data: &mut Page) -> Result;
+    /// Whole pages.
+    fn write(&mut self, page: u32, data: &[u8]) -> Result;
 }
 
 /// Pages written at a time.
@@ -53,6 +55,7 @@ unsafe extern "C" {
     fn ftl_read(page: u32, count: u32, to: *mut c_void) -> i32;
     fn ftl_write(page: u32, count: u32, from: *const c_void) -> i32;
     fn ftl_sync() -> i32;
+    #[cfg(feature = "format")]
     fn ftl_num_sectors() -> u32;
 }
 
@@ -81,8 +84,8 @@ impl Chips {
         }
     }
 
-    /// Writes whole pages. Once it returns they survive a power cut.
-    pub fn write(&mut self, page: u32, data: &[u8]) -> Result {
+    /// Once it returns they survive a power cut.
+    fn write_pages(&mut self, page: u32, data: &[u8]) -> Result {
         // SAFETY: only used here and in read(), and `self` is unique.
         let cached = unsafe { &mut *(&raw mut CACHED) };
         let pages = page..page.saturating_add((data.len() / PAGE) as u32);
@@ -116,6 +119,10 @@ impl Chips {
 }
 
 impl Flash for Chips {
+    fn write(&mut self, page: u32, data: &[u8]) -> Result {
+        self.write_pages(page, data)
+    }
+
     fn read(&mut self, page: u32, data: &mut Page) -> Result {
         let place = page as usize % PLACES;
         // SAFETY: only used here and in write(), and `self` is unique.

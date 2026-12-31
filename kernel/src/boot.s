@@ -22,8 +22,7 @@ _start:
     ldr r5, =0x22000000
     cmp r4, r5
     beq 13f
-    ldr r6, =_size
-    add r6, r6, r5                  @ where it ends
+    ldr r6, =0x2201f700             @ the longest that it can be
     adr r0, move
     ldr r1, =0x2203ff80
     mov r7, r1
@@ -105,13 +104,14 @@ move:
 3:  subs r5, r5, #1
     bne 3b
 
-    ldr r0, =_system_load           @ copy the system
+    mrc p15, 0, r0, c1, c0, 0       @ instruction cache on, for this
+    orr r0, r0, #0x1000
+    mcr p15, 0, r0, c1, c0, 0
+    ldr sp, =0x22040000             @ behind the image
+    ldr r0, =_system_load           @ unpack the system: see inflate.c
     ldr r1, =_system
-    ldr r2, =_system_end
-4:  ldr r3, [r0], #4
-    str r3, [r1], #4
-    cmp r1, r2
-    blo 4b
+    bl inflate
+    ldr r1, =_system_end
     ldr r2, =_bss_end               @ and clear its variables
     mov r3, #0
 5:  cmp r1, r2

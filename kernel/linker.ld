@@ -4,7 +4,7 @@ ENTRY(_start)
    0x08000000  system: code, constants and variables, cached
    0x09E00000  top of the stack, then the sound buffers (not cached)
    0x09FFC000  page table
-   0x22000000  what is loaded: boot.s and the system, which it moves away
+   0x22000000  what is loaded: boot.s and the system, compressed
    0x22000000  after that, the jumps for exceptions
    0x22006000  tables of the internal memory (storage.rs), 72 KB
    0x2201A000  screen image, 320 * 240 * 2 bytes
@@ -13,7 +13,7 @@ ENTRY(_start)
 SECTIONS
 {
     /* wInd3x's hook always enters at offset 0. */
-    .boot 0x22000000 : { KEEP(*(.text.start)) . = ALIGN(4); }
+    .boot 0x22000000 : { KEEP(*(.text.start)) *(.boot.code) *(.boot.data) . = ALIGN(4); }
     _system_load = LOADADDR(.boot) + SIZEOF(.boot);
 
     .system 0x08000000 : AT(_system_load)
@@ -39,7 +39,6 @@ SECTIONS
 }
 
 ASSERT(_start == 0x22000000, "_start must be at the load address")
-/* The bootrom refuses more than 128 KB, with 2 KB of header. */
-ASSERT(_size < 0x1F700, "image too big to be loaded")
+/* tools/squeeze.py compresses all but .boot, and checks the final size. */
 /* usb.rs has its memory from there on. */
 ASSERT(_bss_end < 0x08380000, "too many variables")

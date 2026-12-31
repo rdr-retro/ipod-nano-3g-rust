@@ -28,10 +28,15 @@ fi
 "$BIN-gcc" -mcpu=arm926ej-s -marm -Os -std=gnu99 -ffreestanding -w -ffunction-sections -fdata-sections \
     -Iwhimory/compat -Iwhimory -c whimory/ftl-nano3g.c -o target/ftl.o
 rm -f target/libwhimory.a
-"$BIN-ar" rcs target/libwhimory.a target/nand.o target/ftl.o
+# What unpacks the system. It cannot call memcpy() nor memset().
+"$BIN-gcc" -mcpu=arm926ej-s -marm -Os -std=gnu99 -ffreestanding -Wall -fno-tree-loop-distribute-patterns \
+    -fno-jump-tables -c src/inflate.c -o target/inflate.o
+"$BIN-ar" rcs target/libwhimory.a target/nand.o target/ftl.o target/inflate.o
 
 RUSTC_BOOTSTRAP=1 cargo build --release ${WRITE:+--features write} ${FORMAT:+--features format}
-"$BIN-objcopy" -O binary "$ELF" kernel.bin
+"$BIN-objcopy" -O binary "$ELF" target/plain.bin
+LOAD="$("$BIN-nm" "$ELF" | awk '$3 == "_system_load" { print $1 }')"
+python3 "$ROOT/tools/squeeze.py" target/plain.bin "$(printf %x $((0x$LOAD - 0x22000000)))" kernel.bin
 
 # The CPU is ARMv5TE: refuse to ship instructions it cannot execute.
 if "$BIN-objdump" -d "$ELF" | grep -wE 'movw|movt|yield|dmb|dsb|isb|ubfx|sbfx|bfi|bfc|uxtb|uxth|sxtb|sxth|rev|ldrex|strex'; then

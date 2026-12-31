@@ -25,6 +25,7 @@ mod panel;
 mod player;
 mod pmu;
 mod port;
+mod saved;
 mod songs;
 mod storage;
 mod ui;
@@ -85,6 +86,18 @@ fn load_rows(state: &mut State, rows: &mut Rows, storage: &mut Option<Result<Mou
     });
 }
 
+const SETTINGS: &saved::Short = b"AJUSTES N3G";
+
+/// Writes the settings to the disk, if they are not the ones there.
+fn keep(state: &State, kept: &mut [u8; 8], storage: &mut Option<Result<Mounted, u32>>) {
+    let settings = state.settings();
+    if settings != *kept && let Some(Ok(memory)) = storage {
+        // If it fails, it is not tried again until they change.
+        *kept = settings;
+        let _ = memory.store(false, SETTINGS, &settings, &mut [0; 8]);
+    }
+}
+
 /// Turns the iPod off. Everything must be closed. Comes back if it could not.
 fn turn_off() {
     pmu::backlight(0);
@@ -132,6 +145,13 @@ extern "C" fn main() -> ! {
 
     let mut state = State::new(&raw const _size as u32);
     state.battery = pmu::battery().ok();
+    // The settings are on the disk: look at them before showing anything.
+    let mut storage = Some(Storage::mount());
+    let mut kept = [0; 8];
+    if let Some(Ok(memory)) = &mut storage && memory.load(false, SETTINGS, &mut kept) {
+        state.restore(kept);
+    }
+    kept = state.settings();
     let mut rows = Rows::EMPTY;
     let mut ports = [fat::Entry::EMPTY; port::MAX_PORTS];
     show(&state, &rows);
@@ -150,7 +170,6 @@ extern "C" fn main() -> ! {
     let (mut last_work, mut gap, mut damaged, mut doubts) = (None, 0, 0, 0);
     state.fast = hw::fast();
     let since = |start: u32| now_us().wrapping_sub(start);
-    let mut storage: Option<Result<Mounted, u32>> = None;
     static mut WORK: Work = Work::new();
     // SAFETY: main() runs once and nobody else uses it.
     let work = unsafe { &mut *(&raw mut WORK) };
@@ -305,6 +324,7 @@ extern "C" fn main() -> ! {
             if let Some(Ok(memory)) = &mut storage && memory.settle(true) {
                 state.refresh();
             }
+            keep(&state, &mut kept, &mut storage);
             turn_off();
             // Still here: go on as before.
             (state.turn_off, state.awake, empty) = (false, true, 0);
@@ -313,6 +333,10 @@ extern "C" fn main() -> ! {
             show(&state, &rows);
             wheel::start();
             (last_touch, last_play, last_idle) = (now_us(), now_us(), now_us());
+        }
+        // Not while a computer has the disk: it would not know of the change.
+        if since(last_touch) > 3_000_000 && !cable {
+            keep(&state, &mut kept, &mut storage);
         }
         if state.should_sleep(since(last_touch)) {
             state.awake = false;

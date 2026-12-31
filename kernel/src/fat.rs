@@ -1,4 +1,4 @@
-//! FAT32, read only, on top of the flash translation layer.
+//! FAT32, on top of the flash translation layer.
 
 use crate::flash::{Error, Flash, PAGE, Page, Result};
 
@@ -11,22 +11,22 @@ pub struct Entry {
     /// Latin-1, `len` bytes.
     name: [u8; NAME],
     len: u8,
-    /// The name may be cut: this is always the end of it.
-    extension: [u8; 3],
+    /// The name may be cut; this one is always whole: "NAME    EXT".
+    pub short: [u8; 11],
     pub folder: bool,
     pub cluster: u32,
     pub size: u32,
 }
 
 impl Entry {
-    pub const EMPTY: Entry = Entry { name: [0; NAME], len: 0, extension: [0; 3], folder: false, cluster: 0, size: 0 };
+    pub const EMPTY: Entry = Entry { name: [0; NAME], len: 0, short: [0; 11], folder: false, cluster: 0, size: 0 };
 
     pub fn name(&self) -> &[u8] {
         &self.name[..self.len as usize]
     }
 
     pub fn is_mp3(&self) -> bool {
-        self.extension.eq_ignore_ascii_case(b"MP3")
+        self.short[8..].eq_ignore_ascii_case(b"MP3")
     }
 }
 
@@ -34,6 +34,10 @@ impl Entry {
 #[derive(Clone, Copy)]
 pub struct Fat {
     table: u32,
+    /// Copies of the table, and pages in each.
+    tables: (u32, u32),
+    /// Page with the count of free clusters.
+    counts: u32,
     data: u32,
     cluster_pages: u32,
     pub root: u32,
@@ -62,6 +66,8 @@ impl Fat {
         let table_pages = page.u32(36).wrapping_mul(sector_pages);
         Ok(Fat {
             table,
+            tables: (page.0[16] as u32, table_pages),
+            counts: start.wrapping_add(page_u16(page, 48) * sector_pages),
             data: table_pages.wrapping_mul(page.0[16] as u32).wrapping_add(table),
             cluster_pages: cluster_sectors * sector_pages,
             root: page.u32(44),
@@ -113,6 +119,85 @@ impl Fat {
             cluster = self.next(ftl, at, page)?;
         }
         Ok(())
+    }
+
+    /// Makes a file of zeros or whatever was there, with a name like
+    /// "NAME    EXT", in a folder that does not have it. The computer must
+    /// not be using the disk. If the power goes off halfway some room is
+    /// lost, and nothing else.
+    pub fn create<N: Flash>(&self, ftl: &mut N, folder: u32, name: &[u8; 11], size: u32, page: &mut Page) -> Result {
+        const ENTRIES: u32 = PAGE as u32 / 4;
+        let count = size.div_ceil(self.cluster_pages * PAGE as u32);
+        let end = 2 + (self.partition.0.wrapping_add(self.partition.1).wrapping_sub(self.data)) / self.cluster_pages;
+        // Free clusters in a row
+        let (mut first, mut found) = (0, 0);
+        for cluster in 2..end.min(self.tables.1.saturating_mul(ENTRIES)) {
+            if cluster == 2 || cluster % ENTRIES == 0 {
+                ftl.read(self.table.wrapping_add(cluster / ENTRIES), page)?;
+            }
+            if page.u32(4 * (cluster % ENTRIES) as usize) & 0x0FFF_FFFF != 0 {
+                found = 0;
+                continue;
+            }
+            if found == 0 {
+                first = cluster;
+            }
+            found += 1;
+            if found == count {
+                break;
+            }
+        }
+        // And a free place in the folder, looked for before writing
+        let (at, place) = self.free_entry(ftl, folder, page)?;
+        if found < count || count == 0 {
+            return Err(Error::OutOfRange);
+        }
+        // How many are free is not known any more: the computer counts them.
+        ftl.read(self.counts, page)?;
+        if page.u32(484) == 0x6141_7272 {
+            page.0[488..496].fill(0xFF);
+            ftl.write(self.counts, &page.0)?;
+        }
+        for index in first / ENTRIES..=(first + count - 1) / ENTRIES {
+            ftl.read(self.table.wrapping_add(index), page)?;
+            for cluster in first.max(index * ENTRIES)..(first + count).min((index + 1) * ENTRIES) {
+                let next = if cluster + 1 == first + count { 0x0FFF_FFFF } else { cluster + 1 };
+                page.0[4 * (cluster % ENTRIES) as usize..][..4].copy_from_slice(&next.to_le_bytes());
+            }
+            for copy in 0..self.tables.0 {
+                ftl.write(self.table.wrapping_add(copy * self.tables.1 + index), &page.0)?;
+            }
+        }
+        ftl.read(at, page)?;
+        let entry = &mut page.0[place..place + ENTRY];
+        entry.fill(0);
+        entry[..11].copy_from_slice(name);
+        entry[11] = 0x20;
+        entry[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+        entry[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+        entry[28..32].copy_from_slice(&size.to_le_bytes());
+        // 1 January 2027
+        for date in [16, 18, 24] {
+            entry[date..date + 2].copy_from_slice(&(47u16 << 9 | 1 << 5 | 1).to_le_bytes());
+        }
+        ftl.write(at, &page.0)
+    }
+
+    /// Page and place in it.
+    fn free_entry<N: Flash>(&self, ftl: &mut N, folder: u32, page: &mut Page) -> Result<(u32, usize)> {
+        let mut cluster = Some(folder);
+        for _ in 0..1000 {
+            let Some(now) = cluster.filter(|&at| at >= 2) else { break };
+            for i in 0..self.cluster_pages {
+                let at = self.place(now).wrapping_add(i);
+                ftl.read(at, page)?;
+                if let Some(place) = (0..PAGE).step_by(ENTRY).find(|&place| matches!(page.0[place], 0 | 0xE5)) {
+                    return Ok((at, place));
+                }
+            }
+            cluster = self.next(ftl, now, page)?;
+        }
+        Err(Error::OutOfRange)
     }
 
     /// First page of a cluster.
@@ -196,6 +281,23 @@ impl<'a, N: Flash> Reader<'a, N> {
         if self.loaded == Some(wanted) {
             return Ok(());
         }
+        let at = self.locate(wanted)?;
+        self.ftl.read(at, self.page)?;
+        self.loaded = Some(wanted);
+        Ok(())
+    }
+
+    /// Writes a page of the file, that must be inside it.
+    pub fn write(&mut self, index: u32, data: &[u8; PAGE]) -> Result {
+        if index >= self.file.size / PAGE as u32 {
+            return Err(Error::OutOfRange);
+        }
+        let at = self.locate(index)?;
+        self.ftl.write(at, data)
+    }
+
+    /// Page of the disk where a page of the file is.
+    fn locate(&mut self, wanted: u32) -> Result<u32> {
         self.loaded = None;
         let position = wanted / self.fat.cluster_pages;
         if position < self.file.last.0 {
@@ -211,9 +313,7 @@ impl<'a, N: Flash> Reader<'a, N> {
             return Err(Error::OutOfRange);
         }
         let first = self.fat.place(cluster);
-        self.ftl.read(first.wrapping_add(wanted % self.fat.cluster_pages), self.page)?;
-        self.loaded = Some(wanted);
-        Ok(())
+        Ok(first.wrapping_add(wanted % self.fat.cluster_pages))
     }
 
     pub fn bytes(&mut self, at: u32, out: &mut [u8]) -> Result {
@@ -274,7 +374,7 @@ fn finish(entry: &mut Entry, raw: &[u8]) {
         }
     }
     let half = |at: usize| u16::from_le_bytes([raw[at], raw[at + 1]]) as u32;
-    entry.extension.copy_from_slice(&raw[8..11]);
+    entry.short.copy_from_slice(&raw[..11]);
     entry.folder = raw[11] & 0x10 != 0;
     entry.cluster = half(20) << 16 | half(26);
     entry.size = half(30) << 16 | half(28);
