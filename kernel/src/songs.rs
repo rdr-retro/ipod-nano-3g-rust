@@ -60,6 +60,11 @@ impl Song {
     pub const EMPTY: Song =
         Song { title: Name::EMPTY, artist: Name::EMPTY, album: Name::EMPTY, seconds: 0, cluster: 0, size: 0 };
 
+    /// What tells the file from the others, whatever its place in the list.
+    pub fn mark(&self) -> (u32, u32) {
+        (self.cluster, self.size)
+    }
+
     pub fn file(&self) -> File {
         File::at(self.cluster, self.size)
     }
@@ -137,6 +142,10 @@ impl Songs {
 
     pub fn get(&self, index: usize) -> Option<&Song> {
         self.order[..self.count].get(index).map(|&at| &self.songs[at as usize])
+    }
+
+    pub fn find(&self, mark: (u32, u32)) -> Option<usize> {
+        self.order[..self.count].iter().position(|&at| self.songs[at as usize].mark() == mark)
     }
 
     /// Copies to `out` the songs after the first `skip`. Returns how many there are.

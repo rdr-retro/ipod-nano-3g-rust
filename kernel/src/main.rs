@@ -119,6 +119,20 @@ fn keep(state: &mut State, kept: &mut [u8; 8], storage: &mut Option<Result<Mount
     }
 }
 
+/// The files may be others: everything is read again. The song that is
+/// playing goes on if it is still there. False if it had to stop.
+fn renew(state: &mut State, memory: &mut Mounted) -> bool {
+    let Some(playing) = state.playing else {
+        state.refresh();
+        return true;
+    };
+    match memory.song_mark(playing).and_then(|mark| memory.find_song(mark)) {
+        Some((index, total)) => state.refresh_playing(index, total),
+        None => state.refresh(),
+    }
+    state.playing.is_some()
+}
+
 /// Turns the iPod off. Everything must be closed. Comes back if it could not.
 fn turn_off() {
     pmu::backlight(0);
@@ -251,13 +265,8 @@ extern "C" fn main() -> ! {
         let old = state;
         if let Some(Ok(memory)) = &mut storage {
             usb.poll(memory);
-            if memory.being_written() {
-                if state.playing.take().is_some() {
-                    why |= history::why::COMPUTER; // its file may be the one that changes
-                }
-            }
-            if memory.settle(false) {
-                state.refresh();
+            if memory.settle(false) && !renew(&mut state, memory) {
+                why |= history::why::COMPUTER;
             }
         }
         state.usb = usb.connected();
@@ -496,6 +505,15 @@ extern "C" fn main() -> ! {
                         state.refresh();
                         continue;
                     }
+                    // Not lost with the restart: nobody else has the disk now.
+                    #[cfg(not(feature = "format"))]
+                    if let Some(Ok(memory)) = &mut storage {
+                        if why != 0 && let Ok(level) = pmu::battery_mv() {
+                            let _ = history.add(memory, seconds / 60, level, state.asleep, history::LIGHT, why);
+                            why = 0;
+                        }
+                        let _ = memory.finish();
+                    }
                     #[cfg(feature = "format")]
                     let result = match &mut storage {
                         Some(Ok(memory)) => memory.format(),
@@ -572,8 +590,8 @@ extern "C" fn main() -> ! {
             if plugged != cable {
                 cable = plugged;
                 usb.stop();
-                if let Some(Ok(memory)) = &mut storage && memory.settle(true) {
-                    state.refresh();
+                if let Some(Ok(memory)) = &mut storage && memory.settle(true) && !renew(&mut state, memory) {
+                    why |= history::why::COMPUTER;
                 }
                 if cable && let Ok(memory) = storage.get_or_insert_with(Storage::mount) {
                     let _ = usb.start(memory.blocks());

@@ -47,6 +47,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// One pixel of each colour, in turns, like a chessboard.
+    pub fn dots(&mut self, r: Rect, a: u16, b: u16) {
+        let (x0, x1, y0, y1) = self.visible(r);
+        for y in y0..y1 {
+            if let Some(row) = self.pixels.get_mut((y * WIDTH + x0) as usize..(y * WIDTH + x1.max(x0)) as usize) {
+                row.iter_mut().zip(x0 + y..).for_each(|(pixel, i)| *pixel = if i & 1 == 0 { a } else { b });
+            }
+        }
+    }
+
     /// Paints the pixels of `r` for which `ink` is true. It gets coordinates
     /// relative to the corner of `r`.
     pub fn shape(&mut self, r: Rect, color: u16, ink: impl Fn(i32, i32) -> bool) {

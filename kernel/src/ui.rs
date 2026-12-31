@@ -525,6 +525,18 @@ impl State {
         }
     }
 
+    /// Like refresh(), but the song goes on: it is at `index` of `total` now.
+    pub fn refresh_playing(&mut self, index: usize, total: usize) {
+        let (page, chosen) = (self.page, self.playing == Some(self.songs.selected));
+        self.refresh();
+        self.playing = Some(index);
+        self.songs.total = total;
+        self.songs.select(index as i32);
+        if page == Page::Song && chosen {
+            self.page = page;
+        }
+    }
+
     /// The list of this page, if it is of those that fill the screen.
     pub fn long_list(&mut self) -> Option<&mut List> {
         match self.page {
@@ -910,7 +922,7 @@ fn cut(text: &[u8], width: i32) -> &[u8] {
 }
 
 fn picture(item: Item, c: &mut Canvas) {
-    c.fill(PICTURE, INK);
+    c.dots(PICTURE, INK, PAPER);
     // The drawing, from its centre, in halves of a pixel.
     c.half_shape(ICON, PAPER, |x, y| {
         let (x, y) = (x - 56, y - 56);

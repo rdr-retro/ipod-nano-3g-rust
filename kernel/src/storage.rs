@@ -70,11 +70,6 @@ impl Mounted {
         }
     }
 
-    /// The computer is writing: what was read before may have moved.
-    pub fn being_written(&self) -> bool {
-        self.written.is_some()
-    }
-
     /// Closes what the computer wrote, once it is quiet or right `now`. True
     /// if there may be other files since the last time.
     pub fn settle(&mut self, now: bool) -> bool {
@@ -173,6 +168,17 @@ impl Mounted {
 }
 
 impl Mounted {
+    /// See Song::mark(). Right after settle() it is still that of the old list.
+    pub fn song_mark(&self, index: usize) -> Option<(u32, u32)> {
+        self.songs.get(index).map(|song| song.mark())
+    }
+
+    /// Place of a song in the list as it is now, and how many there are.
+    pub fn find_song(&mut self, mark: (u32, u32)) -> Option<(usize, usize)> {
+        let total = self.songs(0, &mut []).ok()?;
+        self.songs.find(mark).map(|index| (index, total))
+    }
+
     /// Opens the sound file of a song, by its place in the list.
     pub fn open_song(&mut self, index: usize) -> Result<File, Code> {
         Ok(self.songs.get(index).ok_or(4u32)?.file())
