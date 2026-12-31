@@ -43,8 +43,7 @@ fn lcd_read_id() -> Result<[u8; 4]> {
 
 /// Brings the panel up. The error is the number of flashes to report.
 pub fn init() -> core::result::Result<(), u32> {
-    wr(PWRCON0, rd(PWRCON0) & !GATE);
-    delay_us(10);
+    clock_on();
     wr(LCD + 0x20, 0x33); // bus phase timing
     // Start from a known state, whatever ran before us: DCS software reset.
     lcd_mode(MODE_CMD).map_err(|_| 2u32)?;
@@ -67,8 +66,14 @@ pub fn init() -> core::result::Result<(), u32> {
 /// The clock of the controller, not that of the panel.
 const GATE: u32 = 1 << 1; // in PWRCON0
 
+fn clock_on() {
+    wr(PWRCON0, rd(PWRCON0) & !GATE);
+    delay_us(10);
+}
+
 /// Panel off. Nothing can be drawn until wake() or init().
 pub fn sleep() -> Result {
+    clock_on(); // send() stops it, and without it the panel hears nothing
     lcd_mode(MODE_CMD)?;
     lcd_cmd(0x28, &[])?;
     lcd_cmd(0x10, &[])?;
@@ -79,8 +84,7 @@ pub fn sleep() -> Result {
 
 /// After sleep(). It keeps what it was showing.
 pub fn wake() -> Result {
-    wr(PWRCON0, rd(PWRCON0) & !GATE);
-    delay_us(10);
+    clock_on();
     lcd_mode(MODE_CMD)?;
     lcd_cmd(0x11, &[])?;
     delay_ms(120);
@@ -91,8 +95,7 @@ pub fn wake() -> Result {
 
 /// Prepares the panel to receive the pixels of an area.
 fn begin(r: Rect) -> Result {
-    wr(PWRCON0, rd(PWRCON0) & !GATE);
-    delay_us(1);
+    clock_on();
     let (x1, y1) = (r.x + r.w - 1, r.y + r.h - 1);
     let span = |a: i32, b: i32| [(a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8];
     lcd_mode(MODE_CMD)?;
