@@ -658,6 +658,40 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
 const INK: u16 = 0x29CF;
 const PAPER: u16 = 0xC6BD;
 
+/// The apple of the first moments, 17 x 21.
+static APPLE: [u32; 21] = [
+    0b00000000000010000,
+    0b00000000001110000,
+    0b00000000011100000,
+    0b00000000011100000,
+    0b00000000010000000,
+    0b00011110000111100,
+    0b00111111111111110,
+    0b01111111111111111,
+    0b11111111111111100,
+    0b11111111111111000,
+    0b11111111111111000,
+    0b11111111111111000,
+    0b11111111111111000,
+    0b11111111111111100,
+    0b11111111111111110,
+    0b01111111111111111,
+    0b01111111111111111,
+    0b00111111111111110,
+    0b00111111111111100,
+    0b00011111111111000,
+    0b00001110001110000,
+];
+
+pub fn splash(c: &mut Canvas) {
+    const DOT: i32 = 8;
+    let (w, h) = (17 * DOT, APPLE.len() as i32 * DOT);
+    c.fill(SCREEN, PAPER);
+    c.shape(rect((SCREEN.w - w) / 2, (SCREEN.h - h) / 2, w, h), INK, |x, y| {
+        APPLE[(y / DOT) as usize] >> (16 - x / DOT) & 1 != 0
+    });
+}
+
 /// Paints the part of the screen that the canvas allows.
 pub fn paint(s: &State, rows: &Rows, c: &mut Canvas) {
     bar(s, c);

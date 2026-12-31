@@ -74,6 +74,23 @@ fn show(state: &State, rows: &Rows) {
     pmu::backlight(state.backlight());
 }
 
+/// How long the apple is seen at least, in microseconds.
+const SPLASH: u32 = 2_000_000;
+
+/// Initialises the panel and shows the apple.
+fn splash(light: u8) {
+    if let Err(flashes) = lcd::init() {
+        blink(flashes)
+    }
+    // SAFETY: as in draw(), which is not running.
+    let image = unsafe { &mut *(&raw mut _image) };
+    ui::splash(&mut Canvas::new(image, ui::SCREEN));
+    if lcd::send(image, ui::SCREEN, || {}).is_err() {
+        blink(5)
+    }
+    pmu::backlight(light);
+}
+
 /// Reads what the list on the screen needs. The memory is mounted the first
 /// time, and only then.
 #[inline(never)] // keeps the stack of main() small
@@ -152,16 +169,20 @@ extern "C" fn main() -> ! {
 
     let mut state = State::new(&raw const _size as u32);
     state.battery = pmu::battery().ok();
-    // The settings are on the disk: look at them before showing anything.
+    splash(state.backlight());
+    let shown = now_us();
+    // The settings are on the disk: look at them before showing the menu.
     let mut storage = Some(Storage::mount());
     let mut kept = [0; 8];
     if let Some(Ok(memory)) = &mut storage && memory.load(false, SETTINGS, &mut kept) {
         state.restore(kept);
+        pmu::backlight(state.backlight());
     }
     kept = state.settings();
     let mut rows = Rows::EMPTY;
     let mut ports = [fat::Entry::EMPTY; port::MAX_PORTS];
-    show(&state, &rows);
+    while now_us().wrapping_sub(shown) < SPLASH {}
+    draw(ui::SCREEN, &state, &rows, &mut Queue::new());
 
     let mut queue = Queue::new();
     let mut held = false;
