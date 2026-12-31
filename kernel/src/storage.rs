@@ -139,6 +139,11 @@ impl Mounted {
         saved::store(&mut self.chips, &self.fat, folder, name, data, old, page).map_err(code)
     }
 
+    /// See Fat::space(). It reads the whole table: some tenths of a second.
+    pub fn space(&mut self) -> Result<(u32, u32), Code> {
+        self.fat.space(&mut self.chips, &mut self.storage.page).map_err(code)
+    }
+
     /// Blocks of the disk that the computer sees.
     pub fn blocks(&self) -> u32 {
         (self.fat.partition.1.saturating_add(disk::GAP) / 2).max(1)

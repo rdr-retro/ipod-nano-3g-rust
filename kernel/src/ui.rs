@@ -297,6 +297,8 @@ pub struct State {
     pub port_result: Option<Result<u32, Name>>,
     /// Part of the last seconds that the processor was stopped, in percent.
     pub asleep: u8,
+    /// Room of the disk and what is free, in KB. `None` until it is counted.
+    pub space: Option<Result<(u32, u32), u32>>,
     /// How the last thing written to the disk went, if there has been any.
     pub saved: Option<Result<(), u32>>,
     /// Bytes taken by the whole system.
@@ -343,6 +345,7 @@ impl State {
             port_result: None,
             asleep: 0,
             saved: None,
+            space: None,
             size,
             buttons: Buttons(0),
             finger: None,
@@ -575,6 +578,7 @@ impl State {
         self.songs = List::new(0);
         self.ports = None;
         self.launch = None;
+        self.space = None;
         self.update = Update::Unknown;
         self.port = 0;
         if self.page == Page::Song {
@@ -629,11 +633,10 @@ const fn row(i: i32) -> Rect {
 const fn wide_row(i: usize) -> Rect {
     Rect { w: 320, ..row(i as i32) }
 }
-/// Lines of text of the About page.
-const fn line(i: i32) -> Rect {
-    rect(0, 60 + i * 30, 320, font::HEIGHT)
-}
-const BATTERY_LINE: i32 = 1;
+/// Rows of the About page that can change.
+const BATTERY_ROW: usize = 6;
+const ASLEEP_ROW: usize = 7;
+const SAVED_ROW: usize = 8;
 /// In the page of a song: time and progress, then the state below.
 const TIME: Rect = rect(0, 145, 320, 38);
 const HINT: Rect = rect(0, 195, 320, font::HEIGHT);
@@ -674,15 +677,14 @@ pub fn changes(old: &State, new: &State) -> [Option<Rect>; 9] {
     if old.battery != new.battery {
         out[7] = Some(BATTERY);
         if new.page == Page::About {
-            out[3] = Some(line(BATTERY_LINE));
+            out[3] = Some(wide_row(BATTERY_ROW));
         }
     }
     if new.page == Page::About && old.saved != new.saved {
-        out[6] = Some(line(5));
+        out[6] = Some(wide_row(SAVED_ROW));
     }
     if new.page == Page::About && old.asleep != new.asleep {
-        out[3] = Some(line(4));
-        out[5] = Some(line(BATTERY_LINE));
+        out[5] = Some(wide_row(ASLEEP_ROW));
     }
     let playing = |s: &State| (s.playing.is_some(), s.paused);
     if playing(old) != playing(new) {
@@ -1106,44 +1108,65 @@ fn update(s: &State, c: &mut Canvas) {
     }
 }
 
+/// The system, the disk, and how it is working.
 fn about(s: &State, c: &mut Canvas) {
-    let mut battery = Text::new();
-    battery.push(b"Bater\xEDa: ");
-    match s.battery {
-        Some(level) => {
-            battery.number(level.percent as u32);
-            battery.push(b" %");
-        }
-        None => battery.push(b"?"),
-    }
-    let mut size = Text::new();
-    size.push(b"Sistema: ");
-    size.number(s.size);
-    size.push(b" bytes");
+    let mut row = |i: usize, name: &[u8], value: &[u8], ink: u16| {
+        let r = wide_row(i);
+        c.text(name, TEXT_LEFT, r.y + 3, BLACK);
+        at_right(value, r, ink, c);
+    };
+    let number = |n: u32, unit: &[u8]| {
+        let mut text = Text::new();
+        text.number(n);
+        text.push(unit);
+        text
+    };
+    row(0, b"Modelo", b"iPod nano 3G", GREY);
+    row(1, b"Versi\xF3n", env!("CARGO_PKG_VERSION").as_bytes(), GREY);
+    row(2, b"Sistema", number(s.size / 1000, b" KB").bytes(), GREY);
 
-    c.centred(b"iPod nano 3G", line(0).y, BLACK);
-    c.centred(battery.bytes(), line(BATTERY_LINE).y, BLACK);
-    let mut version = Text::new();
-    version.push(b"Versi\xF3n ");
-    version.push(env!("CARGO_PKG_VERSION").as_bytes());
-    c.centred(version.bytes(), line(2).y, BLACK);
-    c.centred(size.bytes(), line(3).y, BLACK);
-    let mut asleep = Text::new();
-    asleep.push(b"En reposo: ");
-    asleep.number(s.asleep as u32);
-    asleep.push(b" %");
-    c.centred(asleep.bytes(), line(4).y, BLACK);
-    let mut saved = Text::new();
-    saved.push(b"Guardado: ");
+    let (total, free) = match s.space {
+        None => (b"Contando..."[..].into(), b"Contando..."[..].into()),
+        Some(Err(code)) => (number(code, b" (error)"), number(code, b" (error)")),
+        Some(Ok((total, free))) => (room(total), room(free)),
+    };
+    row(3, b"Capacidad", total.bytes(), GREY);
+    row(4, b"Libre", free.bytes(), GREY);
+
+    let battery = s.battery.map(|level| number(level.percent as u32, b" %"));
+    row(BATTERY_ROW, b"Bater\xEDa", battery.as_ref().map_or(b"?", |text| text.bytes()), GREY);
+    row(ASLEEP_ROW, b"Procesador en reposo", number(s.asleep as u32, b" %").bytes(), GREY);
     match s.saved {
-        None => saved.push(b"nada todav\xEDa"),
-        Some(Ok(())) => saved.push(b"bien"),
-        Some(Err(code)) => {
-            saved.push(b"error ");
-            saved.number(code);
-        }
+        None => row(SAVED_ROW, b"\xDAltimo guardado", b"Nada todav\xEDa", GREY),
+        Some(Ok(())) => row(SAVED_ROW, b"\xDAltimo guardado", b"Bien", GREY),
+        Some(Err(code)) => row(SAVED_ROW, b"\xDAltimo guardado", number(code, b" (error)").bytes(), RED),
     }
-    c.centred(saved.bytes(), line(5).y, if matches!(s.saved, Some(Err(_))) { RED } else { BLACK });
+
+    // How full the disk is, and a line between the groups
+    let place = wide_row(5);
+    let bar = rect(TEXT_LEFT, place.y + 5, 320 - 2 * TEXT_LEFT, 8);
+    c.fill(bar, TRACK);
+    if let Some(Ok((total, free))) = s.space {
+        let used = bar.w as u32 * (total.saturating_sub(free) / 1024) / (total / 1024).max(1);
+        c.fill(Rect { w: used as i32, ..bar }, BLUE);
+    }
+    c.fill(rect(TEXT_LEFT, wide_row(3).y, bar.w, 1), TRACK);
+}
+
+/// An amount of KB, in the units that disks are sold in.
+fn room(kb: u32) -> Text {
+    let mb = kb / 125 * 16 / 125; // 1024 / 1000000, without overflow
+    let mut text = Text::new();
+    if mb >= 1000 {
+        text.number(mb / 1000);
+        text.push(b",");
+        text.push(&[b'0' + (mb / 100 % 10) as u8, b'0' + (mb / 10 % 10) as u8]);
+        text.push(b" GB");
+    } else {
+        text.number(mb);
+        text.push(b" MB");
+    }
+    text
 }
 
 /// Lightning bolt, 7 x 8, drawn over the battery while charging.
@@ -1172,6 +1195,14 @@ fn battery(battery: Option<Battery>, c: &mut Canvas) {
 struct Text {
     buffer: [u8; 32],
     len: usize,
+}
+
+impl From<&[u8]> for Text {
+    fn from(bytes: &[u8]) -> Self {
+        let mut text = Text::new();
+        text.push(bytes);
+        text
+    }
 }
 
 impl Text {

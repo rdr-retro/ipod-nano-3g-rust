@@ -128,7 +128,7 @@ impl Fat {
     pub fn create<N: Flash>(&self, ftl: &mut N, folder: u32, name: &[u8; 11], size: u32, page: &mut Page) -> Result {
         const ENTRIES: u32 = PAGE as u32 / 4;
         let count = size.div_ceil(self.cluster_pages * PAGE as u32);
-        let end = 2 + (self.partition.0.wrapping_add(self.partition.1).wrapping_sub(self.data)) / self.cluster_pages;
+        let end = self.end();
         // Free clusters in a row
         let (mut first, mut found) = (0, 0);
         for cluster in 2..end.min(self.tables.1.saturating_mul(ENTRIES)) {
@@ -181,6 +181,26 @@ impl Fat {
             entry[date..date + 2].copy_from_slice(&(47u16 << 9 | 1 << 5 | 1).to_le_bytes());
         }
         ftl.write(at, &page.0)
+    }
+
+    /// Room for files, and how much of it is free, in KB.
+    pub fn space<N: Flash>(&self, ftl: &mut N, page: &mut Page) -> Result<(u32, u32)> {
+        const ENTRIES: u32 = PAGE as u32 / 4;
+        let end = self.end().min(self.tables.1.saturating_mul(ENTRIES));
+        let mut free = 0;
+        for index in 0..end.div_ceil(ENTRIES) {
+            ftl.read(self.table.wrapping_add(index), page)?;
+            let from = if index == 0 { 2 } else { 0 };
+            let to = (end - index * ENTRIES).min(ENTRIES);
+            free += (from..to).filter(|&i| page.u32(4 * i as usize) & 0x0FFF_FFFF == 0).count() as u32;
+        }
+        let size = self.cluster_pages * (PAGE as u32 / 1024);
+        Ok((end.saturating_sub(2).saturating_mul(size), free.saturating_mul(size)))
+    }
+
+    /// Number of the cluster after the last one.
+    fn end(&self) -> u32 {
+        2 + (self.partition.0.wrapping_add(self.partition.1).wrapping_sub(self.data)) / self.cluster_pages
     }
 
     /// Page and place in it.

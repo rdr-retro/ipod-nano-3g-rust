@@ -453,6 +453,13 @@ extern "C" fn main() -> ! {
                 _ => {}
             }
         }
+        if state.page == ui::Page::About && state.space.is_none() {
+            state.space = Some(match storage.get_or_insert_with(Storage::mount) {
+                Ok(memory) => memory.space(),
+                Err(code) => Err(*code),
+            });
+            draw(ui::SCREEN, &state, &rows, &mut queue);
+        }
         if state.page == ui::Page::Ports && state.ports.is_none() {
             state.ports = Some(match storage.get_or_insert_with(Storage::mount) {
                 Ok(memory) => port::list(memory, &mut ports),
