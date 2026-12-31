@@ -19,7 +19,7 @@ SECTIONS
     .system 0x08000000 : AT(_system_load)
     {
         _system = .;
-        *(.text .text.*)
+        *(.text .text.* .icode)
         . = ALIGN(4);
         *(.rodata .rodata.*)
         . = ALIGN(4);

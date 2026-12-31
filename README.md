@@ -82,6 +82,7 @@ ipod-nano-3g-rust/
 │   ├── build.rs     # Passes linker.ld to the linker
 │   ├── linker.ld    # Memory map
 │   ├── whimory/     # NAND driver and flash translation layer, from Rockbox (C)
+│   ├── memory/      # memcpy, memmove and memset, from Rockbox (assembly)
 │   ├── mad/         # libmad, the MP3 decoder (C and assembly, GPLv2 or later)
 │   └── src/
 │       ├── boot.s     # First code: turns on the external memory and moves the system there

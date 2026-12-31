@@ -28,6 +28,12 @@ fi
 "$BIN-gcc" -mcpu=arm926ej-s -marm -Os -std=gnu99 -ffreestanding -w -ffunction-sections -fdata-sections \
     -Iwhimory/compat -Iwhimory -c whimory/ftl-nano3g.c -o target/ftl.o
 rm -f target/libwhimory.a
+# Copying and filling memory, eight words at a time. It is given to the
+# linker as an object: from a library it would not replace Rust's.
+for f in memcpy memmove memset names; do
+    "$BIN-gcc" -mcpu=arm926ej-s -marm -Imemory -c "memory/$f.S" -o "target/$f.o"
+done
+"$BIN-ld" -r target/memcpy.o target/memmove.o target/memset.o target/names.o -o target/memory.o
 # What unpacks the system. It cannot call memcpy() nor memset().
 "$BIN-gcc" -mcpu=arm926ej-s -marm -Os -std=gnu99 -ffreestanding -Wall -fno-tree-loop-distribute-patterns \
     -fno-jump-tables -c src/inflate.c -o target/inflate.o

@@ -193,15 +193,12 @@ fn code(error: Error) -> Code {
 /// The whole disk, for the computer at the other side of the USB cable.
 impl Pages for Mounted {
     fn read(&mut self, page: u32, out: &mut [u8]) -> bool {
-        let buffer = &mut self.storage.page;
         let (start, pages, kind) = self.fat.partition;
         if page < disk::GAP {
             disk::gap(page, pages, kind, out);
             return true;
         }
-        let good = self.chips.read(start.wrapping_add(page - disk::GAP), buffer).is_ok();
-        out.copy_from_slice(&buffer.0);
-        good
+        self.chips.copy(start.wrapping_add(page - disk::GAP), out).is_ok()
     }
 
     fn writable(&self) -> bool {

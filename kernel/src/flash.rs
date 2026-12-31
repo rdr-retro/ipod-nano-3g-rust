@@ -124,12 +124,14 @@ impl Chips {
     }
 }
 
-impl Flash for Chips {
-    fn write(&mut self, page: u32, data: &[u8]) -> Result {
-        self.write_pages(page, data)
+impl Chips {
+    /// Like read(), to any place.
+    pub fn copy(&mut self, page: u32, to: &mut [u8]) -> Result {
+        to.copy_from_slice(&self.cached(page)?.0);
+        Ok(())
     }
 
-    fn read(&mut self, page: u32, data: &mut Page) -> Result {
+    fn cached(&mut self, page: u32) -> Result<&Page> {
         let place = page as usize % PLACES;
         // SAFETY: only used here and in write(), and `self` is unique.
         let (cache, cached) = unsafe { (&mut *(&raw mut CACHE), &mut *(&raw mut CACHED)) };
@@ -148,8 +150,17 @@ impl Flash for Chips {
             cached[place..place + read].iter_mut().zip(page..).for_each(|(at, page)| *at = page);
             self.next = page + read as u32;
         }
-        data.0.copy_from_slice(&cache[place].0);
-        Ok(())
+        Ok(&cache[place])
+    }
+}
+
+impl Flash for Chips {
+    fn write(&mut self, page: u32, data: &[u8]) -> Result {
+        self.write_pages(page, data)
+    }
+
+    fn read(&mut self, page: u32, data: &mut Page) -> Result {
+        self.copy(page, &mut data.0)
     }
 }
 
